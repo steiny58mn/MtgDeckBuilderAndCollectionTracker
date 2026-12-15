@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React from 'react';
 
 export interface CardNames {
   /** The actual name on this specific card version (the printed / unofficial / flavor name, or oracle name if none) */
@@ -379,7 +379,7 @@ export function getCanonicalCardName(name: string): string {
  * Canonical dictionary of known Universes Beyond, Secret Lair, Godzilla, and Dracula crossover pairs.
  * Maps: unofficial name (lowercase) -> official Oracle name (canonical title).
  */
-const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
+export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
   // Dungeons & Dragons: Honor Among Thieves (SLD)
   'xenk, paladin unbroken': 'Rashel, Fist of Torm',
   'edgin, larcenous luteplayer': 'Edgin, Larcenous Luteplayer',
@@ -454,7 +454,7 @@ const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
 /**
  * Maps: official Oracle name (lowercase) -> default unofficial/crossover name (canonical title)
  */
-const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
+export const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
   'rashel, fist of torm': 'Xenk, Paladin Unbroken',
   'zethi, arcane blademaster': 'Chun-Li, Countless Kicks',
   'vikya, scorching stalwart': 'Ryu, World Warrior',
@@ -487,7 +487,7 @@ const SPECIFIC_SCRYFALL_ID_MAP: Record<string, { actualName: string; oracleName:
   '0a8e78b3-3232-4d48-9d6c-540951a0330e': { actualName: 'Rick, Steadfast Leader', oracleName: "Greymond, Avacyn's Stalwart" },
 };
 
-const SPECIFIC_PRINTING_MAP: Record<string, { actualName: string; oracleName: string }> = {
+export const SPECIFIC_PRINTING_MAP: Record<string, { actualName: string; oracleName: string }> = {
   'sld:1237': { actualName: 'Xenk, Paladin Unbroken', oracleName: 'Rashel, Fist of Torm' },
   'sld:432': { actualName: 'Chun-Li, Countless Kicks', oracleName: 'Zethi, Arcane Blademaster' },
   'sld:428': { actualName: 'Ryu, World Warrior', oracleName: 'Vikya, Scorching Stalwart' },

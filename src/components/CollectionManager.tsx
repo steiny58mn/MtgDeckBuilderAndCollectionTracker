@@ -48,6 +48,7 @@ import { getKnownMedianPrice, toHighResImageUrl, handleCardImageError, getCardFr
 import { scrollToTop } from '../utils/scrollUtils';
 import { getCardColorCategoryRank, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
+import { combineCollectionCards } from '../utils/cardUtils';
 import { BinderImportModal } from './BinderImportModal';
 import { BinderChecklist } from './BinderChecklist';
 import { ScrollToTopButton } from './ScrollToTopButton';
@@ -290,11 +291,12 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     }
   };
 
-  // Filter by selected binder if specified (memoized)
+  // Filter by selected binder if specified and combine same version & finish cards into one entry (memoized)
   const binderFilteredCollection = useMemo(() => {
-    return selectedBinderFilter === 'all'
+    const raw = selectedBinderFilter === 'all'
       ? collection
       : collection.filter((c) => (c.binderId || 'binder-main') === selectedBinderFilter);
+    return combineCollectionCards(raw);
   }, [collection, selectedBinderFilter]);
 
   // Pre-computed card market prices map for O(1) instant lookup and fast calculations

@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { ScryfallCard } from '../types/mtg';
 import { normalizeFrostpointCard, fetchCardPrints } from './api';
 import { isDigitalOnlyCard, filterPaperCardsOnly } from '../utils/cardUtils';
+import { UNOFFICIAL_TO_ORACLE, ORACLE_TO_UNOFFICIAL, SPECIFIC_PRINTING_MAP } from '../utils/cardNameUtils';
 
 export interface CardScanResult {
   card: ScryfallCard;
@@ -29,7 +30,7 @@ const STORAGE_KEY_RESCAN_FULL = 'mtg_rescan_full';
 export function getStoredRescanFull(): boolean {
   if (typeof window === 'undefined') return false;
   const val = localStorage.getItem(STORAGE_KEY_RESCAN_FULL);
-  // Default to false so scanning fails fast without slow 2nd-chance passes
+  // Default to false so scanning fails fast without slow redundant 2nd-chance passes
   return val === 'true';
 }
 
@@ -306,9 +307,92 @@ async function resolvePaperCard(card: ScryfallCard | null): Promise<ScryfallCard
 }
 
 /**
+ * Verifies whether a candidate Scryfall card matches an expected card name.
+ * Handles official Oracle names, printed names, flavor names, multi-face names,
+ * and Universes Beyond / Secret Lair alternate crossover pairs (e.g. Ryu -> Vikya, Rick -> Greymond).
+ */
+export function doesCardMatchExpectedName(
+  card: ScryfallCard | null | undefined,
+  expectedName: string
+): boolean {
+  if (!card || !expectedName) return false;
+  const exp = expectedName.trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+  if (!exp) return false;
+
+  const namesToCheck = [
+    card.name,
+    card.printed_name,
+    (card as any).printedName,
+    card.flavor_name,
+    (card as any).flavorName,
+    card.card_faces?.[0]?.name,
+    card.card_faces?.[0]?.printed_name,
+    card.card_faces?.[0]?.flavor_name,
+  ];
+
+  // Also check specific crossover printing map if set and collector number match
+  const cardSet = (card.set || (card as any).set_code || '').trim().toLowerCase();
+  const cardNum = String(card.collector_number || (card as any).collectorNumber || '').trim().toLowerCase();
+  if (cardSet && cardNum) {
+    const spec = SPECIFIC_PRINTING_MAP[`${cardSet}:${cardNum}`];
+    if (spec) {
+      namesToCheck.push(spec.actualName, spec.oracleName);
+    }
+  }
+
+  const cleanNames = namesToCheck
+    .filter(Boolean)
+    .map((s) => String(s).trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' '));
+
+  for (const n of cleanNames) {
+    if (n === exp) return true;
+    if (n.split(' // ')[0].trim() === exp) return true;
+  }
+
+  // Check known crossover / Universes Beyond alternate pairs
+  const expLower = expectedName.trim().toLowerCase();
+  const oracleName = UNOFFICIAL_TO_ORACLE[expLower]?.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+  if (oracleName) {
+    for (const n of cleanNames) {
+      if (n === oracleName) return true;
+    }
+  }
+
+  const unofficialName = ORACLE_TO_UNOFFICIAL[expLower]?.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+  if (unofficialName) {
+    for (const n of cleanNames) {
+      if (n === unofficialName) return true;
+    }
+  }
+
+  // Reverse checks: what if candidate card name is unofficial and exp is oracle
+  for (const n of cleanNames) {
+    const nOracle = UNOFFICIAL_TO_ORACLE[n]?.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+    if (nOracle && nOracle === exp) return true;
+    const nUnofficial = ORACLE_TO_UNOFFICIAL[n]?.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
+    if (nUnofficial && nUnofficial === exp) return true;
+  }
+
+  // Multi-word token overlap check (for minor OCR typos like "Ryu, WOrld Warrior" or "Runed Ha1o")
+  const expTokens = exp.split(' ').filter((w) => w.length >= 3);
+  for (const n of cleanNames) {
+    const nTokens = n.split(' ').filter((w) => w.length >= 3);
+    if (expTokens.length > 0 && nTokens.length > 0) {
+      const common = expTokens.filter((t) => nTokens.includes(t));
+      if (common.length >= Math.min(expTokens.length, nTokens.length) && common.length >= 2) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Look up exact card printing on Scryfall using set code and collector number,
  * with fallbacks to prints search and fuzzy name search.
- * Ensures the EXACT printing version (set and collector number) is matched and is physical paper only.
+ * Ensures the EXACT printing version is matched, verifies card name alignment,
+ * and ensures physical paper cards only.
  */
 export async function lookupExactScryfallCard(
   cardName: string,
@@ -326,15 +410,93 @@ export async function lookupExactScryfallCard(
 
   const unpaddedNum = rawNum.replace(/^0+(?=\d)/, ''); // e.g. "045" -> "45"
   const cleanName = (cardName || '').trim();
+  const normClean = cleanName.toLowerCase();
 
   const scryHeaders: HeadersInit = {
     Accept: 'application/json',
     ...(typeof window === 'undefined' ? { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MTGCardScanner/1.0' } : {}),
   };
 
-  // 1. Direct Set + Collector Number lookup on Scryfall (/cards/:set/:number)
+  // 1. Direct crossover / Secret Lair check for known printings (e.g. "Ryu, World Warrior" -> SLD #429, "Rick, Steadfast Leader" -> SLD #143)
+  if (cleanName) {
+    const normCleanStripped = normClean.replace(/[^a-z0-9]/g, '');
+    const cleanTokens = normClean.split(/[\s,]+/).filter((t) => t.length >= 3);
+
+    for (const [key, mapping] of Object.entries(SPECIFIC_PRINTING_MAP)) {
+      const actNorm = mapping.actualName.toLowerCase();
+      const orcNorm = mapping.oracleName.toLowerCase();
+      const actStripped = actNorm.replace(/[^a-z0-9]/g, '');
+      const orcStripped = orcNorm.replace(/[^a-z0-9]/g, '');
+
+      const exactOrStrippedMatch =
+        actNorm === normClean ||
+        orcNorm === normClean ||
+        actStripped === normCleanStripped ||
+        orcStripped === normCleanStripped;
+
+      const tokenMatch = (() => {
+        if (cleanTokens.length < 2) return false;
+        const actTokens = actNorm.split(/[\s,]+/).filter((t) => t.length >= 3);
+        const common = cleanTokens.filter((t) => actTokens.includes(t));
+        return common.length >= Math.min(cleanTokens.length, actTokens.length) && common.length >= 2;
+      })();
+
+      if (exactOrStrippedMatch || tokenMatch) {
+        const [specSet, specNum] = key.split(':');
+        try {
+          const specUrl = `https://api.scryfall.com/cards/${encodeURIComponent(specSet)}/${encodeURIComponent(specNum)}`;
+          const specRes = await fetch(specUrl, { headers: scryHeaders });
+          if (specRes.ok) {
+            const specJson = await specRes.json();
+            if (specJson && specJson.id) {
+              const specNorm = normalizeFrostpointCard(specJson);
+              specNorm.printed_name = mapping.actualName;
+              specNorm.flavor_name = mapping.actualName;
+              const paper = await resolvePaperCard(specNorm);
+              if (paper) {
+                paper.printed_name = mapping.actualName;
+                paper.flavor_name = mapping.actualName;
+                return paper;
+              }
+            }
+          }
+        } catch (specErr) {
+          console.warn('[CardScanner] Direct crossover lookup failed:', specErr);
+        }
+        break;
+      }
+    }
+  }
+
+  // 1b. Direct check if Set & Number match a known crossover printing (e.g. SLD #429, SLD #143)
+  if (cleanSet && (unpaddedNum || rawNum)) {
+    const specKey = `${cleanSet}:${unpaddedNum || rawNum}`.toLowerCase();
+    const specMapping = SPECIFIC_PRINTING_MAP[specKey];
+    if (specMapping) {
+      try {
+        const [specSet, specNum] = specKey.split(':');
+        const specUrl = `https://api.scryfall.com/cards/${encodeURIComponent(specSet)}/${encodeURIComponent(specNum)}`;
+        const specRes = await fetch(specUrl, { headers: scryHeaders });
+        if (specRes.ok) {
+          const specJson = await specRes.json();
+          if (specJson && specJson.id) {
+            const specNorm = normalizeFrostpointCard(specJson);
+            specNorm.printed_name = specMapping.actualName;
+            specNorm.flavor_name = specMapping.actualName;
+            const paper = await resolvePaperCard(specNorm);
+            if (paper) {
+              paper.printed_name = specMapping.actualName;
+              paper.flavor_name = specMapping.actualName;
+              return paper;
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  // 2. Direct Set + Collector Number lookup on Scryfall (/cards/:set/:number)
   if (cleanSet && rawNum) {
-    // Generate candidate set codes (including OCR letter fixes e.g. "8lb" -> "blb", "0tj" -> "otj", "1tr" -> "ltr")
     const setCandidates = Array.from(
       new Set([
         cleanSet,
@@ -358,8 +520,43 @@ export async function lookupExactScryfallCard(
             const json = await res.json();
             if (json && json.id) {
               const norm = normalizeFrostpointCard(json);
+
+              // Auto-attach known crossover titles if applicable
+              const printKey = `${norm.set}:${norm.collector_number}`.toLowerCase();
+              if (SPECIFIC_PRINTING_MAP[printKey]) {
+                norm.printed_name = SPECIFIC_PRINTING_MAP[printKey].actualName;
+                norm.flavor_name = SPECIFIC_PRINTING_MAP[printKey].actualName;
+              }
+
+              // CRITICAL: If expected cardName was provided, VERIFY that the card matches!
+              // NEVER return an unrelated card (e.g. Discontinuity for Runed Halo) due to a misread collector number!
+              if (cleanName && !doesCardMatchExpectedName(norm, cleanName)) {
+                console.warn(
+                  `[CardScanner] Rejecting candidate "${norm.name}" for set ${candSet} #${num} because it does not match expected card "${cleanName}".`
+                );
+                // Attempt searching the expected card name in THIS EXACT SET
+                try {
+                  const setQueryUrl = `https://api.scryfall.com/cards/search?q=%21%22${encodeURIComponent(cleanName)}%22+e%3A${encodeURIComponent(candSet)}+game%3Apaper+not%3Adigital`;
+                  const setQueryRes = await fetch(setQueryUrl, { headers: scryHeaders });
+                  if (setQueryRes.ok) {
+                    const setQueryJson = await setQueryRes.json();
+                    if (Array.isArray(setQueryJson?.data) && setQueryJson.data.length > 0) {
+                      const verified = normalizeFrostpointCard(setQueryJson.data[0]);
+                      const paper = await resolvePaperCard(verified);
+                      if (paper) return paper;
+                    }
+                  }
+                } catch {}
+                continue;
+              }
+
               const paper = await resolvePaperCard(norm);
-              if (paper) return paper;
+              if (paper) {
+                if (cleanName && !paper.printed_name && paper.name.toLowerCase() !== normClean) {
+                  paper.printed_name = cleanName;
+                }
+                return paper;
+              }
             }
           }
         } catch (err) {
@@ -368,7 +565,7 @@ export async function lookupExactScryfallCard(
       }
     }
 
-    // Direct search on Scryfall for set + collector number e.g. "e:blb cn:045" or "e:blb cn:45"
+    // Direct search on Scryfall for set + collector number e.g. "e:blb cn:045"
     try {
       const searchUrl = `https://api.scryfall.com/cards/search?q=e%3A${encodeURIComponent(cleanSet)}+cn%3A${encodeURIComponent(unpaddedNum || rawNum)}+game%3Apaper+not%3Adigital`;
       const searchRes = await fetch(searchUrl, { headers: scryHeaders });
@@ -376,90 +573,137 @@ export async function lookupExactScryfallCard(
         const searchJson = await searchRes.json();
         if (Array.isArray(searchJson?.data) && searchJson.data.length > 0) {
           const norm = normalizeFrostpointCard(searchJson.data[0]);
-          const paper = await resolvePaperCard(norm);
-          if (paper) return paper;
+          if (!cleanName || doesCardMatchExpectedName(norm, cleanName)) {
+            const paper = await resolvePaperCard(norm);
+            if (paper) return paper;
+          }
         }
       }
     } catch {}
   }
 
-  // 2. Exact Card Name prints search
+  // 3. Exact Card Name prints search
   if (cleanName) {
-    try {
-      const printsUrl = `https://api.scryfall.com/cards/search?q=%21%22${encodeURIComponent(cleanName)}%22+unique%3Aprints+game%3Apaper+not%3Adigital&order=released&dir=desc`;
-      const res = await fetch(printsUrl, { headers: scryHeaders });
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json?.data) && json.data.length > 0) {
-          const cards: ScryfallCard[] = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
+    const oracleName = UNOFFICIAL_TO_ORACLE[normClean];
+    const queryNames = Array.from(new Set([cleanName, oracleName].filter(Boolean) as string[]));
 
-          // Priority 1: Match BOTH set code AND exact collector number
-          if (cleanSet && rawNum) {
-            const bothMatch = cards.find((c) => {
-              const setOk = (c.set || '').toLowerCase() === cleanSet;
-              const cNum = (c.collector_number || '').toLowerCase();
-              const numOk =
-                cNum === rawNum.toLowerCase() ||
-                cNum === unpaddedNum.toLowerCase() ||
-                parseInt(cNum, 10) === parseInt(rawNum, 10);
-              return setOk && numOk;
-            });
-            if (bothMatch) return await resolvePaperCard(bothMatch);
-          }
+    for (const qName of queryNames) {
+      try {
+        const printsUrl = `https://api.scryfall.com/cards/search?q=%21%22${encodeURIComponent(qName)}%22+unique%3Aprints+game%3Apaper+not%3Adigital&order=released&dir=desc`;
+        const res = await fetch(printsUrl, { headers: scryHeaders });
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            const cards: ScryfallCard[] = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
 
-          // Priority 2: Match in the specified set if set is known
-          if (cleanSet) {
-            const sameSetCards = cards.filter((c) => (c.set || '').toLowerCase() === cleanSet);
-            if (sameSetCards.length === 1) {
-              return await resolvePaperCard(sameSetCards[0]);
-            } else if (sameSetCards.length > 1 && rawNum) {
-              // If multiple printings in the same set (e.g. variants, showcase, basics), pick closest number
-              const targetInt = parseInt(rawNum, 10);
-              if (!isNaN(targetInt)) {
-                let closest = sameSetCards[0];
-                let minDiff = Infinity;
-                for (const c of sameSetCards) {
-                  const cInt = parseInt(c.collector_number, 10);
-                  if (!isNaN(cInt)) {
-                    const diff = Math.abs(cInt - targetInt);
-                    if (diff < minDiff) {
-                      minDiff = diff;
-                      closest = c;
+            // Priority 1: Match BOTH set code AND exact collector number
+            if (cleanSet && rawNum) {
+              const bothMatch = cards.find((c) => {
+                const setOk = (c.set || '').toLowerCase() === cleanSet;
+                const cNum = (c.collector_number || '').toLowerCase();
+                const numOk =
+                  cNum === rawNum.toLowerCase() ||
+                  cNum === unpaddedNum.toLowerCase() ||
+                  parseInt(cNum, 10) === parseInt(rawNum, 10);
+                return setOk && numOk;
+              });
+              if (bothMatch) {
+                const paper = await resolvePaperCard(bothMatch);
+                if (paper) {
+                  if (oracleName && paper.set === 'sld') {
+                    paper.printed_name = cleanName;
+                    paper.flavor_name = cleanName;
+                  }
+                  return paper;
+                }
+              }
+            }
+
+            // Priority 2: Match in the specified set if set is known
+            if (cleanSet) {
+              const sameSetCards = cards.filter((c) => (c.set || '').toLowerCase() === cleanSet);
+              if (sameSetCards.length === 1) {
+                const paper = await resolvePaperCard(sameSetCards[0]);
+                if (paper) return paper;
+              } else if (sameSetCards.length > 1 && rawNum) {
+                const targetInt = parseInt(rawNum, 10);
+                if (!isNaN(targetInt)) {
+                  let closest = sameSetCards[0];
+                  let minDiff = Infinity;
+                  for (const c of sameSetCards) {
+                    const cInt = parseInt(c.collector_number, 10);
+                    if (!isNaN(cInt)) {
+                      const diff = Math.abs(cInt - targetInt);
+                      if (diff < minDiff) {
+                        minDiff = diff;
+                        closest = c;
+                      }
                     }
                   }
+                  const paper = await resolvePaperCard(closest);
+                  if (paper) return paper;
                 }
-                return await resolvePaperCard(closest);
+                const paper = await resolvePaperCard(sameSetCards[0]);
+                if (paper) return paper;
+              } else if (sameSetCards.length > 0) {
+                const paper = await resolvePaperCard(sameSetCards[0]);
+                if (paper) return paper;
               }
-              return await resolvePaperCard(sameSetCards[0]);
-            } else if (sameSetCards.length > 0) {
-              return await resolvePaperCard(sameSetCards[0]);
+            }
+
+            // Priority 3: Match collector number across all prints
+            if (rawNum) {
+              const numMatch = cards.find((c) => {
+                const cNum = (c.collector_number || '').toLowerCase();
+                return (
+                  cNum === rawNum.toLowerCase() ||
+                  cNum === unpaddedNum.toLowerCase() ||
+                  parseInt(cNum, 10) === parseInt(rawNum, 10)
+                );
+              });
+              if (numMatch) {
+                const paper = await resolvePaperCard(numMatch);
+                if (paper) return paper;
+              }
+            }
+
+            // Priority 4: If searching by alternate crossover title, pick the crossover printing
+            if (oracleName) {
+              const crossoverPrint = cards.find(
+                (c) =>
+                  c.printed_name?.toLowerCase() === normClean ||
+                  c.flavor_name?.toLowerCase() === normClean ||
+                  c.set === 'sld'
+              );
+              if (crossoverPrint) {
+                const paper = await resolvePaperCard(crossoverPrint);
+                if (paper) {
+                  paper.printed_name = cleanName;
+                  paper.flavor_name = cleanName;
+                  return paper;
+                }
+              }
+            }
+
+            // Fallback: Most recent paper printing
+            if (cards.length > 0) {
+              const paper = await resolvePaperCard(cards[0]);
+              if (paper) {
+                if (oracleName && paper.set === 'sld') {
+                  paper.printed_name = cleanName;
+                  paper.flavor_name = cleanName;
+                }
+                return paper;
+              }
             }
           }
-
-          // Priority 3: Match collector number across all prints if set code was unrecognized
-          if (rawNum) {
-            const numMatch = cards.find((c) => {
-              const cNum = (c.collector_number || '').toLowerCase();
-              return (
-                cNum === rawNum.toLowerCase() ||
-                cNum === unpaddedNum.toLowerCase() ||
-                parseInt(cNum, 10) === parseInt(rawNum, 10)
-              );
-            });
-            if (numMatch) return await resolvePaperCard(numMatch);
-          }
-
-          // Fallback: If neither set nor collector number matched, return most recent paper print
-          if (cards.length > 0) {
-            return await resolvePaperCard(cards[0]);
-          }
         }
+      } catch (err) {
+        console.warn('[CardScanner] Prints search fallback failed for:', qName, err);
       }
-    } catch (err) {
-      console.warn('[CardScanner] Prints search fallback failed:', err);
     }
 
-    // 3. Fuzzy card name search
+    // 4. Fuzzy card name search with name verification
     if (isValidCardName(cleanName) && !/^(our|market|shows|here|this|the|i|scanning|analyzing|unable|cannot|error)\b/i.test(cleanName)) {
       try {
         const fuzzyUrl = `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(cleanName)}`;
@@ -467,15 +711,23 @@ export async function lookupExactScryfallCard(
         if (res.ok) {
           const json = await res.json();
           if (json && json.id) {
-            const paper = await resolvePaperCard(normalizeFrostpointCard(json));
-            if (paper) return paper;
+            const candidate = normalizeFrostpointCard(json);
+            if (doesCardMatchExpectedName(candidate, cleanName)) {
+              const paper = await resolvePaperCard(candidate);
+              if (paper) {
+                if (!paper.printed_name && paper.name.toLowerCase() !== normClean) {
+                  paper.printed_name = cleanName;
+                }
+                return paper;
+              }
+            }
           }
         }
       } catch (err) {
         console.warn('[CardScanner] Fuzzy lookup fallback failed:', err);
       }
 
-      // 4. Normalized variations
+      // 5. Normalized variations
       const variations: string[] = [];
       const noBrackets = cleanName.replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
       if (noBrackets && noBrackets !== cleanName) variations.push(noBrackets);
@@ -495,14 +747,6 @@ export async function lookupExactScryfallCard(
         if (preDash.length >= 3) variations.push(preDash);
       }
 
-      const wordTokens = cleanName.split(/\s+/).filter((w) => w.length >= 2);
-      if (wordTokens.length >= 2) {
-        variations.push(wordTokens.slice(0, 2).join(' '));
-        if (wordTokens.length >= 3) {
-          variations.push(wordTokens.slice(0, 3).join(' '));
-        }
-      }
-
       for (const variant of variations) {
         if (!isValidCardName(variant)) continue;
         try {
@@ -511,55 +755,14 @@ export async function lookupExactScryfallCard(
           if (varRes.ok) {
             const varJson = await varRes.json();
             if (varJson && varJson.id) {
-              const paper = await resolvePaperCard(normalizeFrostpointCard(varJson));
-              if (paper) return paper;
-            }
-          }
-        } catch {}
-      }
-
-      // 5. Scryfall Autocomplete fallback
-      try {
-        const acQuery = cleanName.replace(/[^a-zA-Z0-9\s]/g, ' ').trim().slice(0, 24);
-        if (acQuery.length >= 3) {
-          const acUrl = `https://api.scryfall.com/cards/autocomplete?q=${encodeURIComponent(acQuery)}`;
-          const acRes = await fetch(acUrl, { headers: scryHeaders });
-          if (acRes.ok) {
-            const acJson = await acRes.json();
-            if (Array.isArray(acJson?.data) && acJson.data.length > 0) {
-              const bestMatch = acJson.data[0];
-              const matchUrl = `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(bestMatch)}`;
-              const matchRes = await fetch(matchUrl, { headers: scryHeaders });
-              if (matchRes.ok) {
-                const matchJson = await matchRes.json();
-                if (matchJson && matchJson.id) {
-                  const paper = await resolvePaperCard(normalizeFrostpointCard(matchJson));
-                  if (paper) return paper;
-                }
+              const candidate = normalizeFrostpointCard(varJson);
+              if (doesCardMatchExpectedName(candidate, cleanName) || doesCardMatchExpectedName(candidate, variant)) {
+                const paper = await resolvePaperCard(candidate);
+                if (paper) return paper;
               }
             }
           }
-        }
-      } catch (acErr) {
-        console.warn('[CardScanner] Autocomplete fallback lookup failed:', acErr);
-      }
-
-      // 6. Broad keyword search fallback
-      try {
-        const searchWords = cleanName.replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
-        if (searchWords.length >= 3) {
-          const searchUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(searchWords)}+game%3Apaper+not%3Adigital&order=relevance`;
-          const sRes = await fetch(searchUrl, { headers: scryHeaders });
-          if (sRes.ok) {
-            const sJson = await sRes.json();
-            if (Array.isArray(sJson?.data) && sJson.data.length > 0) {
-              const paper = await resolvePaperCard(normalizeFrostpointCard(sJson.data[0]));
-              if (paper) return paper;
-            }
-          }
-        }
-      } catch (sErr) {
-        console.warn('[CardScanner] Broad search fallback failed:', sErr);
+        } catch {}
       }
     }
   }
@@ -1029,7 +1232,44 @@ export async function recognizeCardWithLocalOcr(
       }
     }
 
-    // 1. Footer Crop on Full Card Photo (bottom 18% of card, upscaled 2.5x with inverted binarization)
+    // 1. Focused Title Banner Crop (top 2.5% to 15% of card, avoiding mana cost on right, upscaled 2x)
+    let candidateTitle = '';
+    const titleCanvas = document.createElement('canvas');
+    const titleY = Math.max(0, Math.floor(h * 0.025));
+    const titleH = Math.max(35, Math.floor(h * 0.13));
+    const titleX = Math.max(0, Math.floor(w * 0.04));
+    const titleW = Math.max(50, Math.floor(w * 0.76)); // cuts out right mana symbols
+    titleCanvas.width = titleW * 2;
+    titleCanvas.height = titleH * 2;
+    const tCtx = titleCanvas.getContext('2d');
+    if (tCtx) {
+      tCtx.imageSmoothingEnabled = true;
+      tCtx.imageSmoothingQuality = 'high';
+      tCtx.drawImage(img, titleX, titleY, titleW, titleH, 0, 0, titleW * 2, titleH * 2);
+      const titleDataUrl = titleCanvas.toDataURL('image/png');
+      const titleRes = await worker.recognize(titleDataUrl);
+      const titleLines = (titleRes?.data?.text || '')
+        .split('\n')
+        .map((l: string) => l.replace(/[^a-zA-Z0-9\s,'\-\/\(\)]/g, '').trim())
+        .filter((l: string) => l.length >= 3);
+
+      for (const rawLine of titleLines) {
+        if (/^(creature|instant|sorcery|enchantment|artifact|land|legendary|planeswalker|battle|tribal)$/i.test(rawLine)) {
+          continue;
+        }
+        const cleanedCandidate = rawLine.replace(/\s+([0-9WUBRGwubrg]{1,4}|[\(\[\{].*[\)\]\}])$/, '').trim();
+        if (isValidCardName(cleanedCandidate)) {
+          candidateTitle = cleanedCandidate;
+          break;
+        } else if (isValidCardName(rawLine)) {
+          candidateTitle = rawLine;
+          break;
+        }
+      }
+    }
+
+    // 2. Footer Crop on Full Card Photo (bottom 18% of card, upscaled 2.5x with inverted binarization)
+    let parsedFooter: { setCode?: string; collectorNumber?: string; isFoil?: boolean } | null = null;
     const footerCanvas = document.createElement('canvas');
     const footerH = Math.max(45, Math.floor(h * 0.18));
     const footerY = Math.max(0, h - footerH);
@@ -1054,7 +1294,7 @@ export async function recognizeCardWithLocalOcr(
       fCtx.putImageData(fImgData, 0, 0);
       const invFooterUrl = footerCanvas.toDataURL('image/png');
       const invFooterRes = await worker.recognize(invFooterUrl);
-      let parsedFooter = parseMtgFooterText(invFooterRes?.data?.text || '');
+      parsedFooter = parseMtgFooterText(invFooterRes?.data?.text || '');
 
       // Pass 2: Raw Footer
       if (!parsedFooter) {
@@ -1063,78 +1303,53 @@ export async function recognizeCardWithLocalOcr(
         const rawFooterRes = await worker.recognize(rawFooterDataUrl);
         parsedFooter = parseMtgFooterText(rawFooterRes?.data?.text || '');
       }
+    }
 
-      if (parsedFooter?.setCode && parsedFooter?.collectorNumber) {
-        console.log('[CardScanner:OCR] 🎯 Parsed footer:', parsedFooter);
-        const cardMatch = await lookupExactScryfallCard('', parsedFooter.setCode, parsedFooter.collectorNumber);
-        if (cardMatch) {
-          const detectedFoil = Boolean(parsedFooter.isFoil);
-          return {
-            card: cardMatch,
-            isFoil: detectedFoil,
-            confidence: 'high',
-            scanEngine: 'ocr',
-            rawDetected: {
-              card_name: cardMatch.name,
-              set_code: parsedFooter.setCode,
-              collector_number: parsedFooter.collectorNumber,
-              is_foil: detectedFoil,
-              engine: 'ocr',
-            },
-          };
-        }
+    // 3. Combined resolution:
+    // If we have both title and footer, pass both so set/number is cross-checked against title.
+    if (parsedFooter?.setCode && parsedFooter?.collectorNumber) {
+      console.log('[CardScanner:OCR] 🎯 Parsed footer:', parsedFooter, 'Candidate title:', candidateTitle);
+      const cardMatch = await lookupExactScryfallCard(
+        candidateTitle,
+        parsedFooter.setCode,
+        parsedFooter.collectorNumber
+      );
+      if (cardMatch) {
+        const detectedFoil = Boolean(parsedFooter.isFoil);
+        return {
+          card: cardMatch,
+          isFoil: detectedFoil,
+          confidence: 'high',
+          scanEngine: 'ocr',
+          rawDetected: {
+            card_name: cardMatch.name,
+            set_code: parsedFooter.setCode,
+            collector_number: parsedFooter.collectorNumber,
+            is_foil: detectedFoil,
+            engine: 'ocr',
+          },
+        };
       }
     }
 
-    // 2. Focused Title Banner Crop (top 2.5% to 15% of card, avoiding mana cost on right, upscaled 2x)
-    const titleCanvas = document.createElement('canvas');
-    const titleY = Math.max(0, Math.floor(h * 0.025));
-    const titleH = Math.max(35, Math.floor(h * 0.13));
-    const titleX = Math.max(0, Math.floor(w * 0.04));
-    const titleW = Math.max(50, Math.floor(w * 0.76)); // cuts out right mana symbols
-    titleCanvas.width = titleW * 2;
-    titleCanvas.height = titleH * 2;
-    const tCtx = titleCanvas.getContext('2d');
-    if (tCtx) {
-      tCtx.imageSmoothingEnabled = true;
-      tCtx.imageSmoothingQuality = 'high';
-      tCtx.drawImage(img, titleX, titleY, titleW, titleH, 0, 0, titleW * 2, titleH * 2);
-      const titleDataUrl = titleCanvas.toDataURL('image/png');
-      const titleRes = await worker.recognize(titleDataUrl);
-      const titleLines = (titleRes?.data?.text || '')
-        .split('\n')
-        .map((l: string) => l.replace(/[^a-zA-Z0-9\s,'\-\/\(\)]/g, '').trim())
-        .filter((l: string) => l.length >= 3);
-
-      for (const rawLine of titleLines) {
-        // Skip generic header words
-        if (/^(creature|instant|sorcery|enchantment|artifact|land|legendary|planeswalker|battle|tribal)$/i.test(rawLine)) {
-          continue;
-        }
-
-        // Test raw line and cleaned line (stripping trailing mana noise like "UU", "2G", "(2)", etc.)
-        const cleanedCandidate = rawLine.replace(/\s+([0-9WUBRGwubrg]{1,4}|[\(\[\{].*[\)\]\}])$/, '').trim();
-        const candidates = Array.from(new Set([rawLine, cleanedCandidate])).filter((c) => c.length >= 3);
-
-        for (const candidateName of candidates) {
-          console.log('[CardScanner:OCR] 🔍 Testing candidate title line:', candidateName);
-          const cardMatch = await lookupExactScryfallCard(candidateName);
-          if (cardMatch) {
-            return {
-              card: cardMatch,
-              isFoil: false,
-              confidence: 'medium',
-              scanEngine: 'ocr',
-              rawDetected: {
-                card_name: cardMatch.name,
-                set_code: cardMatch.set,
-                collector_number: cardMatch.collector_number,
-                is_foil: false,
-                engine: 'ocr',
-              },
-            };
-          }
-        }
+    // If footer was missing or could not find card with footer, resolve via detected title banner
+    if (candidateTitle) {
+      console.log('[CardScanner:OCR] 🔍 Looking up card by candidate title:', candidateTitle);
+      const cardMatch = await lookupExactScryfallCard(candidateTitle);
+      if (cardMatch) {
+        return {
+          card: cardMatch,
+          isFoil: false,
+          confidence: 'medium',
+          scanEngine: 'ocr',
+          rawDetected: {
+            card_name: cardMatch.name,
+            set_code: cardMatch.set,
+            collector_number: cardMatch.collector_number,
+            is_foil: false,
+            engine: 'ocr',
+          },
+        };
       }
     }
 
@@ -1310,15 +1525,40 @@ export function parseCardAiResponse(rawResponseText: string): {
     }
   }
 
-  // 5. If set code and collector number were extracted, prefer exact set/collector lookup over line guessing
+  // 5. If set code and collector number were extracted, check if any card title was mentioned in lines
   if (setMatch && numMatch) {
     const rawFoil = foilMatch ? foilMatch[1].toLowerCase() : 'false';
+    let candidateName = '';
+    const lines = rawResponseText.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^[":'a-z_]+\s*:/i.test(line)) continue;
+      const quoted = line.match(/"([^"]{2,55})"/);
+      if (quoted && isValidCardName(quoted[1])) {
+        candidateName = quoted[1].trim();
+        break;
+      }
+    }
+    if (!candidateName) {
+      for (const line of lines) {
+        if (/^[":'a-z_]+\s*:/i.test(line)) continue;
+        const stripped = line.replace(/^[*\-#\s"':]+|[*\-#\s"':]+$/g, '').trim();
+        if (
+          isValidCardName(stripped) &&
+          !/^[{}[\]\/\\]/.test(stripped) &&
+          !/^(here is|i have|analyzing|this image|the card|error|json)/i.test(stripped)
+        ) {
+          candidateName = stripped;
+          break;
+        }
+      }
+    }
+
     return {
-      card_name: '',
+      card_name: candidateName,
       set_code: setMatch[1].trim(),
       collector_number: numMatch[1].trim(),
       is_foil: rawFoil === 'true' || rawFoil === 'yes' || rawFoil === 'foil',
-      confidence: 'medium',
+      confidence: candidateName ? 'high' : 'medium',
     };
   }
 
@@ -1429,6 +1669,8 @@ DETECTION INSTRUCTIONS:
 
 2. CARD IDENTIFICATION (Card Title, Artwork, Flavor Text, Rules, & Artist):
    - If the card title banner or illustration is visible, identify the card name.
+   - For Universes Beyond / Secret Lair / Crossover cards with printed crossover titles (e.g. "Ryu, World Warrior", "Rick, Steadfast Leader", "Chun-Li, Countless Kicks", "Godzilla", "Dracula"):
+     Always output the exact title printed on the card banner in "card_name"!
    - If ONLY the bottom slice of the card is visible:
      * Look at the VISIBLE FLAVOR TEXT (e.g. quote "Have no fear. Spidey is here!"), rules text, or card frame style.
      * Look at the ARTIST CREDIT (e.g. "Kekai Kotaki" on BRO #307 Soul Partition, "Roberta Ingranata", "Dan Murayama Scott", etc.).
@@ -1529,9 +1771,10 @@ Respond ONLY with a valid, raw JSON object:
     throw err;
   }
 
-  // If Scryfall matched under official rules name but image identified a printed/unofficial title (e.g. "Xenk, Paladin Unbroken"), preserve it!
-  if (!matchedCard.printed_name && detectedName && detectedName.toLowerCase() !== matchedCard.name.toLowerCase()) {
+  // If Scryfall matched under official rules name but image identified a printed/unofficial title (e.g. "Ryu, World Warrior", "Rick, Steadfast Leader", "Xenk, Paladin Unbroken"), preserve it!
+  if (detectedName && detectedName.toLowerCase() !== matchedCard.name.toLowerCase()) {
     matchedCard.printed_name = detectedName;
+    matchedCard.flavor_name = detectedName;
   }
 
   return {

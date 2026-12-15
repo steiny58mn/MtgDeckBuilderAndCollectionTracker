@@ -82,7 +82,12 @@ import {
 } from '../utils/deckUtils';
 import { GamechangerService } from '../services/gamechangerService';
 import { scrollToTop } from '../utils/scrollUtils';
-import { DeckService, parseTimestamp } from '../services/deckService';
+import {
+  DeckService,
+  parseTimestamp,
+  getDeckCardListChangeMetrics,
+  formatDeckChangeIndicator,
+} from '../services/deckService';
 import { ManaCostBadge } from './ManaCostBadge';
 import { ManaCurveChart } from './ManaCurveChart';
 import { DeckStatsModal } from './DeckStatsModal';
@@ -932,12 +937,19 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       } else {
         await DeckService.saveDeck(currentDeckToSave);
       }
+      const outcome = DeckService.getLastSaveOutcome(currentDeckToSave.id);
       DeckService.setLastSavedDeck(currentDeckToSave);
       setSavedCards(JSON.parse(JSON.stringify(currentDeckToSave.cards || [])));
       setHasUnsavedChanges(false);
       DeckService.setDeckHasUnsavedChanges(deck.id, false);
-      await refreshHistory();
-      setPriceRefreshMessage('Deck saved & iteration snapshot created!');
+      if (outcome === 'no_changes') {
+        setPriceRefreshMessage('No changes to save — no new snapshot created.');
+      } else if (outcome === 'saved_no_snapshot') {
+        setPriceRefreshMessage('Deck details saved (no card list changes — no new snapshot).');
+      } else {
+        await refreshHistory(true);
+        setPriceRefreshMessage('Deck saved & iteration snapshot created!');
+      }
       setTimeout(() => setPriceRefreshMessage(null), 3000);
     } catch (e: any) {
       setPriceRefreshMessage('Failed to save deck: ' + (e.message || 'Error'));
@@ -962,12 +974,23 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [deck, title, description, format, onSaveDeck, isSaving]);
 
-  // Refresh deck history snapshots
-  const refreshHistory = async () => {
+  // Refresh deck history snapshots (with optional duplicate snapshot cleanup keeping oldest)
+  const refreshHistory = async (runCleanup = false, notifyCleanup = false) => {
     if (deck?.id) {
       try {
-        const items = await DeckService.getDeckHistory(deck.id);
-        setHistoryList(items || []);
+        if (runCleanup) {
+          const { history, removedCount } = await DeckService.cleanupDuplicateDeckHistory(deck.id);
+          setHistoryList(history || []);
+          if (notifyCleanup && removedCount > 0) {
+            setPriceRefreshMessage(
+              `Cleaned up ${removedCount} duplicate snapshot${removedCount === 1 ? '' : 's'} (kept oldest).`
+            );
+            setTimeout(() => setPriceRefreshMessage(null), 3500);
+          }
+        } else {
+          const items = await DeckService.hydrateDeckHistory(deck.id);
+          setHistoryList(items || []);
+        }
       } catch (err) {
         console.warn('Failed to load history list', err);
       }
@@ -976,7 +999,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
   React.useEffect(() => {
     if (deck?.id) {
-      refreshHistory();
+      refreshHistory(true, true);
     }
   }, [deck?.id]);
 
@@ -1051,7 +1074,44 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       .reduce((sum, c) => sum + (c.quantity || 1), 0);
   }, [deck.cards]);
 
-  const formatIterationLabel = (item: DeckHistoryItem, idx?: number): string => {
+  const hasLoadedSnapshotCards = (item?: DeckHistoryItem | null): boolean => {
+    if (!item || !Array.isArray(item.cards)) return false;
+    if (item.cards.length > 0) return true;
+    const expected = item.cardCount ?? (item as any).totalCards;
+    return expected === 0;
+  };
+
+  const historyChangeIndicators = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < historyList.length; i++) {
+      const item = historyList[i];
+      const key = item.id || item.historyId || `idx-${i}`;
+      if (i === historyList.length - 1) {
+        map.set(key, 'Initial');
+      } else {
+        const prevItem = historyList[i + 1];
+        if (hasLoadedSnapshotCards(item) && hasLoadedSnapshotCards(prevItem)) {
+          const metrics = getDeckCardListChangeMetrics(prevItem.cards, item.cards);
+          map.set(key, formatDeckChangeIndicator(metrics));
+        }
+      }
+    }
+    return map;
+  }, [historyList]);
+
+  const currentVersionChangeIndicator = useMemo(() => {
+    if (historyList.length === 0) return null;
+    const latest = historyList[0];
+    if (!hasLoadedSnapshotCards(latest)) return null;
+    const metrics = getDeckCardListChangeMetrics(latest.cards, deck.cards || []);
+    return formatDeckChangeIndicator(metrics);
+  }, [historyList, deck.cards]);
+
+  const formatIterationLabel = (
+    item: DeckHistoryItem,
+    idx?: number,
+    includeChangeIndicator = true
+  ): string => {
     const ts = parseTimestamp(item.archivedAt);
     const d = new Date(ts);
     const dateStr = !isNaN(d.getTime())
@@ -1069,7 +1129,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       : undefined;
     const count = cardsSum ?? item.cardCount ?? (item as any).totalCards ?? 0;
     const prefix = idx !== undefined ? `Iteration #${historyList.length - idx} • ` : '';
-    return `${prefix}${dateStr} (${count} cards)`;
+    const baseLabel = `${prefix}${dateStr} (${count} cards)`;
+    if (!includeChangeIndicator || idx === undefined) return baseLabel;
+    const key = item.id || item.historyId || `idx-${idx}`;
+    const indicator = historyChangeIndicators.get(key);
+    return indicator ? `${baseLabel} • ${indicator}` : baseLabel;
   };
 
   const handleRestoreHistoricalIteration = async () => {
@@ -1520,15 +1584,17 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       updatedAt: Date.now(),
     };
 
-    // 2. Call the save function on the existing deck so it gets committed and preserved in history
-    if (onSaveDeck) {
-      await onSaveDeck(existingDeckToArchive);
-    } else {
-      await DeckService.saveDeck(existingDeckToArchive);
+    // 2. Only pre-save the existing deck if it has unsaved local modifications
+    if (DeckService.hasDeckAnyChanges(existingDeckToArchive)) {
+      if (onSaveDeck) {
+        await onSaveDeck(existingDeckToArchive);
+      } else {
+        await DeckService.saveDeck(existingDeckToArchive);
+      }
     }
 
     // 3. Now save the newly imported overwritten deck, which replaces the current deck in DB
-    // and triggers the backend to snapshot the existing deck in history
+    // and triggers the backend to snapshot the existing deck in history (if card list changed)
     if (onSaveDeck) {
       await onSaveDeck(overwrittenDeck);
     } else {
@@ -1543,9 +1609,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     setHasUnsavedChanges(false);
     DeckService.setDeckHasUnsavedChanges(overwrittenDeck.id, false);
 
-    // 5. Refresh history list so that comparison and rollback immediately reflect the archived iteration
+    // 5. Refresh and deduplicate history list so comparison and rollback stay clean
     try {
-      const updatedHistory = await DeckService.getDeckHistory(overwrittenDeck.id);
+      const { history: updatedHistory } = await DeckService.cleanupDuplicateDeckHistory(overwrittenDeck.id);
       setHistoryList(updatedHistory || []);
     } catch (e) {
       console.warn('Failed to refresh deck history after overwrite:', e);
@@ -2889,7 +2955,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                     title="Select historical iteration to view"
                   >
                     <option value="current" className="bg-slate-900 text-slate-200 py-1">
-                      Current Version (${currentDeckCardCount} cards) {historyList.length === 0 ? '(No History)' : '(Live Draft)'}
+                      Current Version ({currentDeckCardCount} cards) {historyList.length === 0 ? '(No History)' : '(Live Draft)'}{currentVersionChangeIndicator ? ` • ${currentVersionChangeIndicator}` : ''}
                     </option>
                     {historyList.map((item, idx) => {
                       const hId = item.id || item.historyId;
@@ -3829,6 +3895,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         deck={deck}
         historyList={historyList}
         initialBaseId={isHistoricalView ? selectedHistoryId : undefined}
+        onHistoryUpdated={setHistoryList}
         onDeleteIteration={handleDeleteHistoricalIteration}
         onAddCard={handleAddCardFromCompare}
         onRemoveCard={handleRemoveCardFromCompare}

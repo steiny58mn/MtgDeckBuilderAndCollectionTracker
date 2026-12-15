@@ -1,4 +1,240 @@
-import { ScryfallCard } from '../types/mtg';
+import { ScryfallCard, CollectionCard } from '../types/mtg';
+import { UNOFFICIAL_TO_ORACLE, ORACLE_TO_UNOFFICIAL } from './cardNameUtils';
+
+/**
+ * Normalizes collector number by stripping leading zeroes, trimming, and lowercasing.
+ * E.g., '0014' -> '14', '031' -> '31', '031a' -> '31a', '#045' -> '45', '★ 429' -> '429'.
+ */
+export function normalizeCollectorNumber(num?: string | number | null): string {
+  if (num === undefined || num === null) return '';
+  const str = String(num).trim().toLowerCase().replace(/^[#\s★\*\.e•\-]+/, '');
+  // Strip leading zeroes for digits or digits followed by a letter (e.g. 0014 -> 14, 031a -> 31a)
+  return str.replace(/^0+([0-9]+[a-z]?)$/i, '$1');
+}
+
+/**
+ * Normalizes set code (e.g. 'ONC', ' onc ' -> 'onc').
+ */
+export function normalizeSetCode(set?: string | null): string {
+  if (!set) return '';
+  return String(set).trim().toLowerCase();
+}
+
+/**
+ * Normalizes card name by trimming, lowercasing, and collapsing whitespace.
+ */
+export function normalizeCardName(name?: string | null): string {
+  if (!name) return '';
+  return String(name).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isUuidString(str?: string | null): boolean {
+  if (!str || typeof str !== 'string') return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim());
+}
+
+/**
+ * Resolves the canonical Oracle name for crossover / alternate MTG cards
+ * (e.g. "Ryu, World Warrior" -> "Vikya, Scorching Stalwart", "Rick, Steadfast Leader" -> "Greymond, Avacyn's Stalwart").
+ * Robust against minor punctuation or OCR token variations (e.g. "Ryu, WOrld Warrior").
+ */
+export function resolveCanonicalName(name?: string | null): string {
+  const norm = normalizeCardName(name);
+  if (!norm) return '';
+  const stripped = norm.replace(/[^a-z0-9]/g, '');
+
+  if (UNOFFICIAL_TO_ORACLE[norm]) return normalizeCardName(UNOFFICIAL_TO_ORACLE[norm]);
+  if (ORACLE_TO_UNOFFICIAL[norm]) return normalizeCardName(norm);
+
+  for (const [unofficial, oracle] of Object.entries(UNOFFICIAL_TO_ORACLE)) {
+    if (unofficial.replace(/[^a-z0-9]/g, '') === stripped) {
+      return normalizeCardName(oracle);
+    }
+  }
+  for (const [oracle] of Object.entries(ORACLE_TO_UNOFFICIAL)) {
+    if (oracle.replace(/[^a-z0-9]/g, '') === stripped) {
+      return normalizeCardName(oracle);
+    }
+  }
+
+  // Token-level overlap for OCR typos (e.g. "ryu world warrior" or "rick steadfast leader")
+  const tokens = norm.split(/[\s,]+/).filter((t) => t.length >= 3);
+  if (tokens.length >= 2) {
+    for (const [unofficial, oracle] of Object.entries(UNOFFICIAL_TO_ORACLE)) {
+      const uTokens = unofficial.split(/[\s,]+/).filter((t) => t.length >= 3);
+      const matches = tokens.filter((t) => uTokens.includes(t));
+      if (matches.length >= Math.min(tokens.length, uTokens.length) && matches.length >= 2) {
+        return normalizeCardName(oracle);
+      }
+    }
+  }
+
+  return norm;
+}
+
+/**
+ * Determines whether two cards represent the EXACT SAME MTG printing version and finish.
+ * Matches on:
+ * 1. Finish: isFoil (foil vs regular)
+ * 2. Version:
+ *    - Scryfall printing ID (if present and valid UUID on both), OR
+ *    - Normalized Name / Canonical Crossover Name + Normalized Set Code + Normalized Collector Number
+ */
+export function isSameCardVersionAndFinish(cardA: any, cardB: any): boolean {
+  if (!cardA || !cardB) return false;
+
+  // 1. Finish comparison: Foil vs Regular
+  const foilA = Boolean(cardA.isFoil ?? cardA.foil ?? cardA.is_foil);
+  const foilB = Boolean(cardB.isFoil ?? cardB.foil ?? cardB.is_foil);
+  if (foilA !== foilB) return false;
+
+  // 2. Direct Scryfall ID comparison (if both have valid Scryfall UUIDs)
+  const scryA = String(cardA.scryfallId || cardA.scryfall_id || (isUuidString(cardA.id) ? cardA.id : '')).trim().toLowerCase();
+  const scryB = String(cardB.scryfallId || cardB.scryfall_id || (isUuidString(cardB.id) ? cardB.id : '')).trim().toLowerCase();
+  if (scryA && scryB && scryA === scryB) {
+    return true;
+  }
+
+  // 3. Name comparison (supporting printed names, flavor names, and crossover aliases)
+  const nameA = normalizeCardName(cardA.name);
+  const nameB = normalizeCardName(cardB.name);
+  const printA = normalizeCardName(cardA.printed_name || cardA.printedName || cardA.flavor_name || cardA.flavorName);
+  const printB = normalizeCardName(cardB.printed_name || cardB.printedName || cardB.flavor_name || cardB.flavorName);
+
+  const canonA = resolveCanonicalName(nameA) || resolveCanonicalName(printA);
+  const canonB = resolveCanonicalName(nameB) || resolveCanonicalName(printB);
+
+  const namesMatch =
+    nameA === nameB ||
+    canonA === canonB ||
+    (printA && (printA === nameB || printA === printB || resolveCanonicalName(printA) === canonB)) ||
+    (printB && (printB === nameA || printB === printA || resolveCanonicalName(printB) === canonA));
+
+  if (nameA && nameB && !namesMatch) {
+    return false;
+  }
+
+  // 4. Set code comparison
+  const setA = normalizeSetCode(cardA.set);
+  const setB = normalizeSetCode(cardB.set);
+  if (setA && setB && setA !== setB) {
+    return false;
+  }
+
+  // 5. Collector number comparison (e.g. 031 vs 31, 0014 vs 14)
+  const numA = normalizeCollectorNumber(cardA.collectorNumber ?? cardA.collector_number);
+  const numB = normalizeCollectorNumber(cardB.collectorNumber ?? cardB.collector_number);
+  if (numA && numB) {
+    return numA === numB;
+  }
+
+  // If set and name match and at least one is missing collector number:
+  return Boolean(namesMatch && setA === setB);
+}
+
+/**
+ * Generates a stable key for grouping and combining cards by their version and finish.
+ */
+export function getCardVersionAndFinishKey(card: any): string {
+  if (!card) return '';
+  const finish = Boolean(card.isFoil ?? card.foil) ? 'foil' : 'nonfoil';
+  const name = resolveCanonicalName(card.name) || normalizeCardName(card.name);
+  const set = normalizeSetCode(card.set);
+  const num = normalizeCollectorNumber(card.collectorNumber ?? card.collector_number);
+  const scryId = String(card.scryfallId || (isUuidString(card.id) ? card.id : '')).trim().toLowerCase();
+
+  const versionPart = (set && num) ? `${set}:${num}` : (scryId || `${set}:unknown`);
+  return `${name}::${versionPart}::${finish}`;
+}
+
+/**
+ * Combines any collection cards that are listed individually into one entry per version & finish.
+ * Adds their quantities together, preserving stable identifiers and richer metadata.
+ */
+export function combineCollectionCards(cards: CollectionCard[]): CollectionCard[] {
+  if (!Array.isArray(cards) || cards.length <= 1) return cards || [];
+
+  const result: CollectionCard[] = [];
+
+  for (const card of cards) {
+    if (!card) continue;
+    const qty = typeof card.quantity === 'number' && card.quantity > 0 ? card.quantity : 1;
+    const binderId = card.binderId || 'binder-main';
+
+    // Find existing matching card in the same binder
+    const existingIdx = result.findIndex(
+      (c) => (c.binderId || 'binder-main') === binderId && isSameCardVersionAndFinish(c, card)
+    );
+
+    if (existingIdx >= 0) {
+      const existing = result[existingIdx];
+      result[existingIdx] = {
+        ...existing,
+        ...card,
+        id: existing.id, // preserve stable primary card id
+        binderId,
+        quantity: (existing.quantity || 1) + qty,
+        scryfallId: existing.scryfallId || card.scryfallId,
+        imageUrl: existing.imageUrl || card.imageUrl,
+        currentPriceUsd: existing.currentPriceUsd ?? card.currentPriceUsd,
+        acquiredPrice: existing.acquiredPrice ?? card.acquiredPrice,
+        addedAt: Math.max(existing.addedAt || 0, card.addedAt || 0),
+        condition: existing.condition || card.condition || 'NM',
+        isFoil: Boolean(existing.isFoil || card.isFoil),
+      };
+    } else {
+      result.push({
+        ...card,
+        binderId,
+        quantity: qty,
+        isFoil: Boolean(card.isFoil),
+      });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Combines any batch scanned cards that have the same version and finish,
+ * merging their quantities into one entry.
+ */
+export function combineBatchScannedCards<T extends { card: any; isFoil: boolean; quantity?: number; timestamp?: number; scanEngine?: any }>(
+  batchCards: T[]
+): T[] {
+  if (!Array.isArray(batchCards) || batchCards.length <= 1) return batchCards || [];
+
+  const result: T[] = [];
+
+  for (const item of batchCards) {
+    if (!item || !item.card) continue;
+    const qty = typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1;
+
+    const existingIdx = result.findIndex((existing) =>
+      isSameCardVersionAndFinish(
+        { ...existing.card, isFoil: existing.isFoil },
+        { ...item.card, isFoil: item.isFoil }
+      )
+    );
+
+    if (existingIdx >= 0) {
+      const existing = result[existingIdx];
+      result[existingIdx] = {
+        ...existing,
+        quantity: (existing.quantity || 1) + qty,
+        timestamp: Math.max(existing.timestamp || 0, item.timestamp || 0),
+        scanEngine: item.scanEngine || existing.scanEngine,
+      };
+    } else {
+      result.push({
+        ...item,
+        quantity: qty,
+      });
+    }
+  }
+
+  return result;
+}
 
 /**
  * Set codes for digital-only / Magic Online / MTG Arena exclusive sets.
@@ -63,3 +299,4 @@ export function filterPaperCardsOnly<T = ScryfallCard>(cards: T[]): T[] {
   if (!Array.isArray(cards)) return [];
   return cards.filter((c) => !isDigitalOnlyCard(c));
 }
+

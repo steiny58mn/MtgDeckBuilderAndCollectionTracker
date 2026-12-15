@@ -494,8 +494,7 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         cards: updatedCards,
         updatedAt: Date.now(),
       };
-      DeckService.updateDeckMetadataInMemory(enrichedDeck);
-      await DeckService.saveDeck(enrichedDeck);
+      await DeckService.saveDeck(enrichedDeck, { forceRemoteSave: true, skipSnapshot: true });
       return enrichedDeck;
     }
   } catch (err) {
@@ -1326,6 +1325,138 @@ export function formatCardsForApiComparison(
     .join('\n');
 }
 
+export interface DeckCardListChangeMetrics {
+  added: number;
+  removed: number;
+  totalChanges: number;
+}
+
+/**
+ * Builds a normalized map of playable card name -> total quantity (excluding maybeboard),
+ * aligned with /mtgtools/comparefiles so duplicate detection and change counts match Compare.
+ */
+export function buildDeckComparisonCardMap(cards?: DeckCard[] | null): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!Array.isArray(cards)) return map;
+  for (const c of cards) {
+    if (!c || !c.name) continue;
+    if ((c.category || 'main').toLowerCase() === 'maybeboard') continue;
+    const apiName = getCardApiName(c).trim().toLowerCase();
+    if (!apiName) continue;
+    const qty = Number(c.quantity) > 0 ? Number(c.quantity) : 1;
+    map.set(apiName, (map.get(apiName) || 0) + qty);
+  }
+  return map;
+}
+
+/**
+ * Returns a deterministic canonical signature for a deck's playable card list.
+ * Two snapshots with identical card lists produce the exact same signature.
+ */
+export function getDeckCardListSignature(cards?: DeckCard[] | null): string {
+  const map = buildDeckComparisonCardMap(cards);
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, qty]) => `${qty}x ${name}`)
+    .join('\n');
+}
+
+/**
+ * Checks whether two deck card lists are identical (same playable cards and quantities).
+ */
+export function areDeckCardListsEqual(
+  cardsA?: DeckCard[] | null,
+  cardsB?: DeckCard[] | null
+): boolean {
+  return getDeckCardListSignature(cardsA) === getDeckCardListSignature(cardsB);
+}
+
+/**
+ * Computes added, removed, and total change counts between an older card list and a newer card list.
+ */
+export function getDeckCardListChangeMetrics(
+  olderCards?: DeckCard[] | null,
+  newerCards?: DeckCard[] | null
+): DeckCardListChangeMetrics {
+  const olderMap = buildDeckComparisonCardMap(olderCards);
+  const newerMap = buildDeckComparisonCardMap(newerCards);
+
+  let added = 0;
+  let removed = 0;
+
+  newerMap.forEach((newQty, name) => {
+    const oldQty = olderMap.get(name) || 0;
+    if (newQty > oldQty) {
+      added += newQty - oldQty;
+    } else if (oldQty > newQty) {
+      removed += oldQty - newQty;
+    }
+  });
+
+  olderMap.forEach((oldQty, name) => {
+    if (!newerMap.has(name)) {
+      removed += oldQty;
+    }
+  });
+
+  return {
+    added,
+    removed,
+    totalChanges: added + removed,
+  };
+}
+
+/**
+ * Formats a concise change-count indicator comparing a newer iteration against its previous iteration.
+ */
+export function formatDeckChangeIndicator(metrics: DeckCardListChangeMetrics): string {
+  if (metrics.totalChanges === 0) {
+    return 'No changes';
+  }
+  const changeWord = metrics.totalChanges === 1 ? 'change' : 'changes';
+  if (metrics.added > 0 && metrics.removed > 0) {
+    return `${metrics.totalChanges} ${changeWord} (+${metrics.added}/-${metrics.removed})`;
+  }
+  if (metrics.added > 0) {
+    return `${metrics.totalChanges} ${changeWord} (+${metrics.added})`;
+  }
+  return `${metrics.totalChanges} ${changeWord} (-${metrics.removed})`;
+}
+
+/**
+ * Builds a full signature of deck cards including category, printing, finish, and prices
+ * to distinguish metadata/detail edits from truly unchanged saves.
+ */
+function getDeckDetailedCardsSignature(cards?: DeckCard[] | null): string {
+  if (!Array.isArray(cards) || cards.length === 0) return '';
+  return cards
+    .map((c) => {
+      const name = (c.name || '').trim().toLowerCase();
+      const cat = (c.category || 'main').toLowerCase();
+      const qty = Number(c.quantity) > 0 ? Number(c.quantity) : 1;
+      const scry = c.scryfallId || '';
+      const foil = c.isFoil ? '1' : '0';
+      const finish = (c as any).finish || (c as any).foilType || '';
+      const price = c.priceUsd ?? '';
+      const foilPrice = c.priceUsdFoil ?? '';
+      const typeLine = c.type_line || (c as any).typeLine || '';
+      return `${name}|${cat}|${qty}|${scry}|${foil}|${finish}|${price}|${foilPrice}|${typeLine}`;
+    })
+    .sort()
+    .join('\n');
+}
+
+function areDeckMetadataAndDetailsEqual(deckA: Deck, deckB: Deck): boolean {
+  if ((deckA.name || '').trim() !== (deckB.name || '').trim()) return false;
+  if ((deckA.description || '').trim() !== (deckB.description || '').trim()) return false;
+  if ((deckA.format || '') !== (deckB.format || '')) return false;
+  if ((deckA.commanderId || '') !== (deckB.commanderId || '')) return false;
+  if ((deckA.commanderName || '').trim() !== (deckB.commanderName || '').trim()) return false;
+  if ((deckA.coverCardUrl || '') !== (deckB.coverCardUrl || '')) return false;
+  if ((deckA.mtgNexusEditThreadUrl || '').trim() !== (deckB.mtgNexusEditThreadUrl || '').trim()) return false;
+  return getDeckDetailedCardsSignature(deckA.cards) === getDeckDetailedCardsSignature(deckB.cards);
+}
+
 /**
  * Formats a deck into plain text card lines suitable for /mtgtools/createdecklist
  * and /mtgtools/createdeckpicklist.
@@ -1960,6 +2091,9 @@ export class DeckService {
   private static inMemoryDecks: Deck[] = [];
   private static inMemoryBinders: Binder[] = [];
   private static inMemoryDeckHistory: Map<string, DeckHistoryItem[]> = new Map();
+  private static historySnapshotCache: Map<string, DeckHistoryItem> = new Map();
+  private static historyCleanupInFlight: Map<string, Promise<{ history: DeckHistoryItem[]; removedCount: number }>> = new Map();
+  private static lastSaveOutcome: Map<string, 'saved_with_snapshot' | 'saved_no_snapshot' | 'no_changes' | 'failed'> = new Map();
   private static hasInitialized = false;
 
   private static unsavedDeckIds: Set<string> = new Set();
@@ -2286,41 +2420,129 @@ export class DeckService {
   }
 
   /**
-   * Save or update a Deck on the remote server.
-   * Commits the current iteration and triggers an archived history snapshot on the backend.
+   * Returns true if the given deck differs from its last saved state (either card list or metadata/card details).
    */
-  static async saveDeck(deck: Deck): Promise<boolean> {
+  static hasDeckAnyChanges(deck: Deck): boolean {
+    if (!deck?.id) return true;
+    const lastSaved = this.lastSavedDecks.get(deck.id);
+    if (!lastSaved) return true;
+    const normalized = normalizeDeck(deck);
+    if (!areDeckCardListsEqual(lastSaved.cards, normalized.cards)) return true;
+    return !areDeckMetadataAndDetailsEqual(lastSaved, normalized);
+  }
+
+  /**
+   * Returns true if the given deck's playable card list differs from its last saved state.
+   */
+  static hasDeckCardListChanges(deck: Deck): boolean {
+    if (!deck?.id) return true;
+    const lastSaved = this.lastSavedDecks.get(deck.id);
+    if (!lastSaved) return true;
+    const normalized = normalizeDeck(deck);
+    return !areDeckCardListsEqual(lastSaved.cards, normalized.cards);
+  }
+
+  /**
+   * Returns the outcome of the most recent saveDeck call for a given deck ID.
+   */
+  static getLastSaveOutcome(
+    deckId: string
+  ): 'saved_with_snapshot' | 'saved_no_snapshot' | 'no_changes' | 'failed' | undefined {
+    return this.lastSaveOutcome.get(deckId);
+  }
+
+  /**
+   * Save or update a Deck on the remote server.
+   * Skips saving completely when there are no changes, and avoids creating duplicate
+   * historical snapshots when the playable card list has not changed.
+   */
+  static async saveDeck(
+    deck: Deck,
+    options?: { skipSnapshot?: boolean; forceRemoteSave?: boolean }
+  ): Promise<boolean> {
     const updated: Deck = normalizeDeck({
       ...deck,
       updatedAt: Date.now(),
     });
 
+    const lastSaved = this.lastSavedDecks.get(updated.id);
     const idx = this.inMemoryDecks.findIndex((d) => d.id === updated.id);
+    const existing = idx >= 0 ? this.inMemoryDecks[idx] : undefined;
+    const referenceDeck = lastSaved || existing;
+    const isExistingDeck = Boolean(lastSaved || existing);
+
+    const hasCardListChanged = !referenceDeck
+      ? true
+      : !areDeckCardListsEqual(referenceDeck.cards, updated.cards);
+    const hasAnyChanges = !lastSaved
+      ? true
+      : hasCardListChanged || !areDeckMetadataAndDetailsEqual(lastSaved, updated);
+
+    // 1) If nothing changed at all compared to the last saved version, skip saving so no duplicate snapshot is created
+    if (!hasAnyChanges && !options?.forceRemoteSave) {
+      if (idx >= 0) {
+        this.inMemoryDecks[idx] = updated;
+      }
+      this.unsavedDeckIds.delete(updated.id);
+      this.notifyUnsavedChanges();
+      this.lastSaveOutcome.set(updated.id, 'no_changes');
+      return true;
+    }
+
+    const shouldAvoidSnapshot = Boolean(options?.skipSnapshot) || !hasCardListChanged;
+
+    // 2) Record remote history IDs before a metadata/price/no-card-change save so we can
+    // immediately prune any identical snapshot the backend auto-creates on POST /deckbuilder/decks.
+    let priorRemoteHistoryIds: Set<string> | null = null;
+    if (shouldAvoidSnapshot && isExistingDeck) {
+      try {
+        const beforeHist = await getRemoteDeckHistory(updated.id);
+        priorRemoteHistoryIds = new Set(
+          (beforeHist || []).map((h) => h.id || h.historyId).filter(Boolean)
+        );
+      } catch {
+        priorRemoteHistoryIds = null;
+      }
+    }
+
+    // 3) Update in-memory deck and only append an in-memory snapshot when card lists actually changed
     if (idx >= 0) {
-      const existing = this.inMemoryDecks[idx];
-      if (existing && existing.cards && existing.cards.length > 0) {
-        const snapshotId = `deckhist-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-        const historyItem: DeckHistoryItem = {
-          id: snapshotId,
-          historyId: snapshotId,
-          deckId: existing.id,
-          name: existing.name,
-          description: existing.description,
-          format: existing.format,
-          commanderId: existing.commanderId,
-          commanderName: existing.commanderName,
-          commanderArtUrl: existing.commanderArtUrl,
-          commanderColorIdentity: existing.commanderColorIdentity,
-          coverCardUrl: existing.coverCardUrl,
-          mtgNexusEditThreadUrl: existing.mtgNexusEditThreadUrl,
-          totalCards: (existing.cards || []).filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((s, c) => s + (c.quantity || 1), 0),
-          createdAt: existing.createdAt,
-          updatedAt: existing.updatedAt,
-          archivedAt: Date.now(),
-          cards: JSON.parse(JSON.stringify(existing.cards)),
-        };
-        const currentHist = this.inMemoryDeckHistory.get(existing.id) || [];
-        this.inMemoryDeckHistory.set(existing.id, [historyItem, ...currentHist]);
+      const snapshotSource = lastSaved || existing;
+      if (
+        !shouldAvoidSnapshot &&
+        snapshotSource &&
+        snapshotSource.cards &&
+        snapshotSource.cards.length > 0 &&
+        !areDeckCardListsEqual(snapshotSource.cards, updated.cards)
+      ) {
+        const currentHist = this.inMemoryDeckHistory.get(snapshotSource.id) || [];
+        const sourceSig = getDeckCardListSignature(snapshotSource.cards);
+        const alreadyHasIdentical = currentHist.some(
+          (h) => Array.isArray(h.cards) && h.cards.length > 0 && getDeckCardListSignature(h.cards) === sourceSig
+        );
+        if (!alreadyHasIdentical) {
+          const snapshotId = `deckhist-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+          const historyItem: DeckHistoryItem = {
+            id: snapshotId,
+            historyId: snapshotId,
+            deckId: snapshotSource.id,
+            name: snapshotSource.name,
+            description: snapshotSource.description,
+            format: snapshotSource.format,
+            commanderId: snapshotSource.commanderId,
+            commanderName: snapshotSource.commanderName,
+            commanderArtUrl: snapshotSource.commanderArtUrl,
+            commanderColorIdentity: snapshotSource.commanderColorIdentity,
+            coverCardUrl: snapshotSource.coverCardUrl,
+            mtgNexusEditThreadUrl: snapshotSource.mtgNexusEditThreadUrl,
+            totalCards: (snapshotSource.cards || []).filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((s, c) => s + (c.quantity || 1), 0),
+            createdAt: snapshotSource.createdAt,
+            updatedAt: snapshotSource.updatedAt,
+            archivedAt: Date.now(),
+            cards: JSON.parse(JSON.stringify(snapshotSource.cards)),
+          };
+          this.inMemoryDeckHistory.set(snapshotSource.id, [historyItem, ...currentHist]);
+        }
       }
       this.inMemoryDecks[idx] = updated;
     } else {
@@ -2336,8 +2558,33 @@ export class DeckService {
       this.notifyUnsavedChanges();
       this.clearDeckFormatCache(updated.id);
       this.persistDecksToCache(this.inMemoryDecks);
+
+      // If this save had no card list changes (e.g. metadata/price/enrichment update),
+      // remove the spurious snapshot the backend auto-archived during POST.
+      if (shouldAvoidSnapshot && priorRemoteHistoryIds !== null) {
+        try {
+          const afterHist = await getRemoteDeckHistory(updated.id);
+          const newlyCreated = (afterHist || []).filter((h) => {
+            const hId = h.id || h.historyId;
+            return hId && !priorRemoteHistoryIds!.has(hId);
+          });
+          for (const extra of newlyCreated) {
+            const extraId = extra.id || extra.historyId;
+            if (extraId) {
+              await this.deleteDeckHistory(updated.id, extraId);
+            }
+          }
+        } catch (err) {
+          console.warn('[DeckService] Failed to prune metadata-only snapshot:', err);
+        }
+        this.lastSaveOutcome.set(updated.id, 'saved_no_snapshot');
+      } else {
+        this.lastSaveOutcome.set(updated.id, hasCardListChanged && isExistingDeck ? 'saved_with_snapshot' : 'saved_no_snapshot');
+      }
+
       this.setStatus('synced');
     } else {
+      this.lastSaveOutcome.set(updated.id, 'failed');
       this.setStatus('offline');
     }
     return ok;
@@ -2350,6 +2597,13 @@ export class DeckService {
     this.clearDeckFormatCache(deckId);
     this.unsavedDeckIds.delete(deckId);
     this.lastSavedDecks.delete(deckId);
+    this.inMemoryDeckHistory.delete(deckId);
+    this.lastSaveOutcome.delete(deckId);
+    Array.from(this.historySnapshotCache.keys()).forEach((key) => {
+      if (key.startsWith(`${deckId}::`)) {
+        this.historySnapshotCache.delete(key);
+      }
+    });
     this.notifyUnsavedChanges();
     this.inMemoryDecks = this.inMemoryDecks.filter((d) => d.id !== deckId);
     this.persistDecksToCache(this.inMemoryDecks);
@@ -2660,7 +2914,7 @@ export class DeckService {
       updatedAt: Date.now(),
     };
 
-    await this.saveDeck(updatedDeck);
+    await this.saveDeck(updatedDeck, { skipSnapshot: true });
     return updatedDeck;
   }
 
@@ -2828,18 +3082,203 @@ export class DeckService {
    */
   static async getDeckHistory(deckId: string, useAliasRoute = false): Promise<DeckHistoryItem[]> {
     const remote = await getRemoteDeckHistory(deckId, useAliasRoute);
-    if (remote && remote.length > 0) {
-      return remote;
-    }
-    return this.inMemoryDeckHistory.get(deckId) || [];
+    const items = remote && remote.length > 0 ? remote : (this.inMemoryDeckHistory.get(deckId) || []);
+    return [...items]
+      .map((item) => {
+        const hId = item.id || item.historyId;
+        const cached = hId ? this.historySnapshotCache.get(`${deckId}::${hId}`) : undefined;
+        if ((!Array.isArray(item.cards) || item.cards.length === 0) && cached && cached.cards && cached.cards.length > 0) {
+          return { ...item, cards: cached.cards };
+        }
+        if (hId && Array.isArray(item.cards) && item.cards.length > 0) {
+          this.historySnapshotCache.set(`${deckId}::${hId}`, item);
+        }
+        return item;
+      })
+      .sort((a, b) => parseTimestamp(b.archivedAt) - parseTimestamp(a.archivedAt));
   }
 
   /**
-   * Fetch a specific history snapshot by deck ID and history ID
+   * Fetch a specific history snapshot by deck ID and history ID (with in-memory caching)
    * GET /deckbuilder/decks/{id}/history/{historyId}
    */
   static async getDeckHistorySnapshot(deckId: string, historyId: string): Promise<DeckHistoryItem | null> {
-    return getRemoteDeckHistorySnapshot(deckId, historyId);
+    const cacheKey = `${deckId}::${historyId}`;
+    const cached = this.historySnapshotCache.get(cacheKey);
+    if (cached && Array.isArray(cached.cards) && cached.cards.length > 0) {
+      return cached;
+    }
+    const snapshot = await getRemoteDeckHistorySnapshot(deckId, historyId);
+    if (snapshot) {
+      this.historySnapshotCache.set(cacheKey, snapshot);
+      return snapshot;
+    }
+    const inMem = (this.inMemoryDeckHistory.get(deckId) || []).find(
+      (h) => (h.id || h.historyId) === historyId || h.historyId === historyId || h.id === historyId
+    );
+    return inMem || null;
+  }
+
+  /**
+   * Ensures all history snapshots have their card lists hydrated (sorted newest-first).
+   */
+  static async hydrateDeckHistory(
+    deckId: string,
+    items?: DeckHistoryItem[]
+  ): Promise<DeckHistoryItem[]> {
+    const baseList = items ? [...items] : await this.getDeckHistory(deckId);
+    const sorted = [...baseList].sort(
+      (a, b) => parseTimestamp(b.archivedAt) - parseTimestamp(a.archivedAt)
+    );
+
+    const hydrated: DeckHistoryItem[] = [...sorted];
+    const indicesNeedingFetch: number[] = [];
+
+    for (let i = 0; i < hydrated.length; i++) {
+      const item = hydrated[i];
+      const hId = item.id || item.historyId;
+      if (!hId) continue;
+
+      if (Array.isArray(item.cards) && item.cards.length > 0) {
+        this.historySnapshotCache.set(`${deckId}::${hId}`, item);
+        continue;
+      }
+
+      const cached = this.historySnapshotCache.get(`${deckId}::${hId}`);
+      if (cached && Array.isArray(cached.cards) && cached.cards.length > 0) {
+        hydrated[i] = { ...item, cards: cached.cards };
+        continue;
+      }
+
+      const expectedCount = item.cardCount ?? item.totalCards;
+      if (expectedCount === undefined || expectedCount > 0) {
+        indicesNeedingFetch.push(i);
+      }
+    }
+
+    // Fetch missing snapshot card lists in controlled batches of 6
+    const batchSize = 6;
+    for (let start = 0; start < indicesNeedingFetch.length; start += batchSize) {
+      const batch = indicesNeedingFetch.slice(start, start + batchSize);
+      await Promise.all(
+        batch.map(async (idx) => {
+          const item = hydrated[idx];
+          const hId = item.id || item.historyId;
+          if (!hId) return;
+          try {
+            const full = await this.getDeckHistorySnapshot(deckId, hId);
+            if (full && Array.isArray(full.cards)) {
+              const merged: DeckHistoryItem = {
+                ...item,
+                ...full,
+                id: item.id || full.id,
+                historyId: item.historyId || full.historyId,
+                archivedAt: item.archivedAt || full.archivedAt,
+                cards: full.cards,
+              };
+              hydrated[idx] = merged;
+              this.historySnapshotCache.set(`${deckId}::${hId}`, merged);
+            }
+          } catch (err) {
+            console.warn(`[DeckService] Failed to hydrate snapshot ${hId}:`, err);
+          }
+        })
+      );
+    }
+
+    return hydrated;
+  }
+
+  /**
+   * Cleans up duplicate deck history snapshots where the playable card lists are identical,
+   * keeping the OLDEST snapshot for each unique card list and deleting newer duplicates.
+   */
+  static async cleanupDuplicateDeckHistory(
+    deckId: string,
+    existingItems?: DeckHistoryItem[]
+  ): Promise<{ history: DeckHistoryItem[]; removedCount: number }> {
+    if (!deckId) {
+      return { history: [], removedCount: 0 };
+    }
+
+    const inFlight = this.historyCleanupInFlight.get(deckId);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const run = (async () => {
+      try {
+        const hydrated = await this.hydrateDeckHistory(deckId, existingItems);
+        if (hydrated.length <= 1) {
+          this.inMemoryDeckHistory.set(deckId, hydrated);
+          return { history: hydrated, removedCount: 0 };
+        }
+
+        // Walk chronologically from OLDEST -> NEWEST so the oldest snapshot for each unique card list is kept
+        const chronological = [...hydrated].reverse();
+        const seenSignatures = new Map<string, string>();
+        const duplicateIds: string[] = [];
+
+        for (const item of chronological) {
+          const hId = item.id || item.historyId;
+          if (!hId) continue;
+
+          // Safety guard: never treat a snapshot as duplicate if its cards failed to load
+          const expectedCount = item.cardCount ?? item.totalCards ?? 0;
+          if ((!Array.isArray(item.cards) || item.cards.length === 0) && expectedCount > 0) {
+            continue;
+          }
+
+          const signature = getDeckCardListSignature(item.cards);
+          if (seenSignatures.has(signature)) {
+            duplicateIds.push(hId);
+          } else {
+            seenSignatures.set(signature, hId);
+          }
+        }
+
+        if (duplicateIds.length === 0) {
+          this.inMemoryDeckHistory.set(deckId, hydrated);
+          return { history: hydrated, removedCount: 0 };
+        }
+
+        const deletedIds = new Set<string>();
+        const deleteBatchSize = 4;
+        for (let i = 0; i < duplicateIds.length; i += deleteBatchSize) {
+          const batch = duplicateIds.slice(i, i + deleteBatchSize);
+          await Promise.all(
+            batch.map(async (dupId) => {
+              try {
+                const ok = await this.deleteDeckHistory(deckId, dupId);
+                if (ok) {
+                  deletedIds.add(dupId);
+                }
+              } catch (err) {
+                console.warn(`[DeckService] Failed to delete duplicate snapshot ${dupId}:`, err);
+              }
+            })
+          );
+        }
+
+        const cleanedHistory = hydrated.filter((item) => {
+          const hId = item.id || item.historyId;
+          return !hId || !deletedIds.has(hId);
+        });
+
+        this.inMemoryDeckHistory.set(deckId, cleanedHistory);
+        if (deletedIds.size > 0) {
+          console.log(
+            `[DeckService] Cleaned up ${deletedIds.size} duplicate snapshot(s) for deck ${deckId} (kept oldest for each unique list).`
+          );
+        }
+        return { history: cleanedHistory, removedCount: deletedIds.size };
+      } finally {
+        this.historyCleanupInFlight.delete(deckId);
+      }
+    })();
+
+    this.historyCleanupInFlight.set(deckId, run);
+    return run;
   }
 
   /**
@@ -2883,6 +3322,7 @@ export class DeckService {
       deckId,
       inMem.filter((h) => (h.id || h.historyId) !== historyId && h.historyId !== historyId && h.id !== historyId)
     );
+    this.historySnapshotCache.delete(`${deckId}::${historyId}`);
     return deleteRemoteDeckHistory(deckId, historyId);
   }
 

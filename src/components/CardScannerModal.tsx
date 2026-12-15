@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { JsonErrorModal } from './JsonErrorModal';
 import { getTcgplayerMarketPrice } from '../utils/priceUtils';
+import { isSameCardVersionAndFinish, combineBatchScannedCards } from '../utils/cardUtils';
 import { ScryfallCard, Binder } from '../types/mtg';
 import { getCardNames } from '../utils/cardNameUtils';
 import { 
@@ -164,6 +165,7 @@ export interface BatchScannedCard {
 interface CardScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  isPaused?: boolean;
   binders: Binder[];
   activeBinder?: Binder | null;
   onAddCardToBinder: (
@@ -191,6 +193,7 @@ interface CardScannerModalProps {
 export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   isOpen,
   onClose,
+  isPaused = false,
   binders,
   activeBinder,
   onAddCardToBinder,
@@ -327,6 +330,21 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
   const [editVersionFilter, setEditVersionFilter] = useState<string>('');
 
+  // Paused scanning flag: Stop camera scanning whenever searching, changing a card, or another modal is on top
+  const isScanningPaused =
+    !isOpen ||
+    Boolean(isPaused) ||
+    manualSearchOpen ||
+    editingBatchItem !== null ||
+    showApiKeyModal ||
+    showInspectImageModal ||
+    showErrorDropdown ||
+    inspectJsonData !== null ||
+    showBatchDrawer;
+
+  const isScanningPausedRef = useRef(isScanningPaused);
+  isScanningPausedRef.current = isScanningPaused;
+
   // Auto fade-out timer for quick success/failure notification toast (all toasts fade out automatically in 3.5s)
   useEffect(() => {
     if (!quickNotice) return;
@@ -460,6 +478,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     imageSource: Blob | File | HTMLVideoElement | HTMLCanvasElement,
     isCroppedReticle = false
   ) => {
+    if (isScanningPausedRef.current) return;
     unlockAudio();
     setIsProcessing(true);
     setStatusMessage('Analyzing photo...');
@@ -518,9 +537,18 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
       const scanResult = await identifyCardFromImage(base64Only, apiKey, scanEngine, scanTarget);
 
+      // If user opened search, edit, or settings while async scan was processing, discard result!
+      if (isScanningPausedRef.current) {
+        setStatusMessage('');
+        setIsProcessing(false);
+        setIsCrosshairLocked(false);
+        return;
+      }
+
       const finalIsFoil = overrideFoil !== null ? overrideFoil : scanResult.isFoil;
       const engineLabel = scanResult.scanEngine === 'ocr' ? '⚡ Local OCR' : '🤖 Gemini 3.8 Flash';
-      setStatusMessage(`Found "${scanResult.card.name}" (${engineLabel})!`);
+      const scanNames = getCardNames(scanResult.card);
+      setStatusMessage(`Found "${scanNames.actualName}" (${engineLabel})!`);
 
       // Automatically add card to the chosen binder!
       await onAddCardToBinder(scanResult.card, cardQuantity, finalIsFoil, selectedBinderId);
@@ -528,27 +556,35 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
       // Play success chime!
       playScanSuccessSound();
 
-      // Update realtime success count & batch list
-      setSuccessCount((c) => c + 1);
-      const batchItem: BatchScannedCard = {
-        id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-        card: scanResult.card,
-        quantity: cardQuantity,
-        isFoil: finalIsFoil,
-        timestamp: Date.now(),
-        scanEngine: scanResult.scanEngine,
-      };
-
-      setScannedBatchCards((prev) => [batchItem, ...prev]);
+      // Update realtime success count & batch list (combining quantities if same version & finish already exists)
+      setSuccessCount((c) => c + cardQuantity);
+      setScannedBatchCards((prev) => {
+        const batchItem: BatchScannedCard = {
+          id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+          card: scanResult.card,
+          quantity: cardQuantity,
+          isFoil: finalIsFoil,
+          timestamp: Date.now(),
+          scanEngine: scanResult.scanEngine,
+        };
+        return combineBatchScannedCards([batchItem, ...prev]);
+      });
 
       lastScanTimestampRef.current = Date.now();
       setStatusMessage('');
       setIsProcessing(false);
       setIsCrosshairLocked(false);
     } catch (err: any) {
+      if (isScanningPausedRef.current) {
+        setStatusMessage('');
+        setIsProcessing(false);
+        setIsCrosshairLocked(false);
+        return;
+      }
+
       // 2nd Chance Fallback: If reticle crop scan failed, optionally attempt full-frame uncropped camera view
       // (Only when enabled by user in settings, and NEVER in footer mode where full video frame is redundant)
-      if (enableRescanFull && scanTarget !== 'footer' && isCroppedReticle && videoRef.current && videoRef.current.readyState >= 2) {
+      if (enableRescanFull && scanTarget !== 'footer' && isCroppedReticle && videoRef.current && videoRef.current.readyState >= 2 && !isScanningPausedRef.current) {
         try {
           setStatusMessage('Rescanning full video view...');
           const video = videoRef.current;
@@ -576,23 +612,33 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
             const apiKey = getStoredGeminiApiKey();
             const fallbackResult = await identifyCardFromImage(fullBase64, apiKey, scanEngine, 'full');
 
+            if (isScanningPausedRef.current) {
+              setStatusMessage('');
+              setIsProcessing(false);
+              setIsCrosshairLocked(false);
+              return;
+            }
+
             const finalIsFoil = overrideFoil !== null ? overrideFoil : fallbackResult.isFoil;
             const engineLabel = fallbackResult.scanEngine === 'ocr' ? '⚡ Local OCR' : '🤖 Gemini 3.8 Flash';
-            setStatusMessage(`Found "${fallbackResult.card.name}" (${engineLabel})!`);
+            const fallbackNames = getCardNames(fallbackResult.card);
+            setStatusMessage(`Found "${fallbackNames.actualName}" (${engineLabel})!`);
 
             await onAddCardToBinder(fallbackResult.card, cardQuantity, finalIsFoil, selectedBinderId);
             playScanSuccessSound();
-            setSuccessCount((c) => c + 1);
+            setSuccessCount((c) => c + cardQuantity);
 
-            const batchItem: BatchScannedCard = {
-              id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-              card: fallbackResult.card,
-              quantity: cardQuantity,
-              isFoil: finalIsFoil,
-              timestamp: Date.now(),
-              scanEngine: fallbackResult.scanEngine,
-            };
-            setScannedBatchCards((prev) => [batchItem, ...prev]);
+            setScannedBatchCards((prev) => {
+              const batchItem: BatchScannedCard = {
+                id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+                card: fallbackResult.card,
+                quantity: cardQuantity,
+                isFoil: finalIsFoil,
+                timestamp: Date.now(),
+                scanEngine: fallbackResult.scanEngine,
+              };
+              return combineBatchScannedCards([batchItem, ...prev]);
+            });
 
             lastScanTimestampRef.current = Date.now();
             setStatusMessage('');
@@ -681,7 +727,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
   // Capture current live video frame with exact screen-to-video source coordinates
   const handleCaptureFrame = () => {
-    if (!videoRef.current || isProcessing) return;
+    if (!videoRef.current || isProcessing || isScanningPausedRef.current) return;
     try {
       navigator.vibrate?.(40);
     } catch {}
@@ -753,8 +799,14 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
   // Automatically detects when a previous card is removed / motion occurs,
   // then locks on when a new card comes into frame and settles steady.
   useEffect(() => {
-    // Pauses scanning automatically if camera disabled, autoScan off, scanner processing, or card detail editor/settings open
-    if (!cameraActive || !autoScanEnabled || isProcessing || editingBatchItem !== null || showApiKeyModal) return;
+    // Pauses scanning automatically if camera disabled, autoScan off, scanner processing, or searching/changing a card
+    if (!cameraActive || !autoScanEnabled || isProcessing || isScanningPaused) {
+      steadyCountRef.current = 0;
+      setIsCrosshairLocked(false);
+      cardSwapStateRef.current = 'WAITING_FOR_REMOVAL';
+      hasSeenCardRemovalRef.current = false;
+      return;
+    }
 
     const sampleW = 60;
     const sampleH = 84;
@@ -767,7 +819,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     let isMounted = true;
 
     const interval = setInterval(() => {
-      if (!isMounted || isProcessing || !videoRef.current || editingBatchItem !== null) return;
+      if (!isMounted || isProcessing || !videoRef.current || isScanningPausedRef.current) return;
       const video = videoRef.current;
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
 
@@ -920,7 +972,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
       isMounted = false;
       clearInterval(interval);
     };
-  }, [cameraActive, autoScanEnabled, isProcessing, editingBatchItem, showApiKeyModal]);
+  }, [cameraActive, autoScanEnabled, isProcessing, isScanningPaused, editingBatchItem, showApiKeyModal, manualSearchOpen, showInspectImageModal, showErrorDropdown, inspectJsonData, showBatchDrawer, isOpen, isPaused]);
 
   // File upload input change (supports all image files without forcing camera)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -963,7 +1015,8 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
     setIsLoadingEditPrints(true);
 
     try {
-      const cleanName = item.card.name.split(' // ')[0].trim();
+      const itemNames = getCardNames(item.card);
+      const cleanName = (itemNames.actualName || item.card.name).split(' // ')[0].trim();
       const rawPrints = await fetchCardPrints(cleanName);
       const prints = filterPaperCardsOnly(rawPrints);
       if (Array.isArray(prints) && prints.length > 0) {
@@ -1074,14 +1127,18 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
         setSuccessCount((c) => Math.max(0, c - delta));
       }
 
-      // Update in local batch state
-      setScannedBatchCards((prev) =>
-        prev.map((item) =>
-          item.id === editingBatchItem.id
-            ? { ...item, card: selectedEditCard, isFoil: selectedEditFoil, quantity: targetQty }
-            : item
-        )
-      );
+      // Update in local batch state: if edited card matches an existing batch item, combine them into one
+      setScannedBatchCards((prev) => {
+        const otherItems = prev.filter((item) => item.id !== editingBatchItem.id);
+        const editedItem: BatchScannedCard = {
+          ...editingBatchItem,
+          card: selectedEditCard,
+          isFoil: selectedEditFoil,
+          quantity: targetQty,
+          timestamp: Date.now(),
+        };
+        return combineBatchScannedCards([editedItem, ...otherItems]);
+      });
 
       const editNames = getCardNames(selectedEditCard);
       // Show quick notification
@@ -1168,16 +1225,18 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
       const qty = selectedManualQuantity;
       await onAddCardToBinder(cardToAdd, qty, isFoil, selectedBinderId);
       playScanSuccessSound();
-      setSuccessCount((c) => c + 1);
+      setSuccessCount((c) => c + qty);
 
-      const batchItem: BatchScannedCard = {
-        id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-        card: cardToAdd,
-        quantity: qty,
-        isFoil,
-        timestamp: Date.now(),
-      };
-      setScannedBatchCards((prev) => [batchItem, ...prev]);
+      setScannedBatchCards((prev) => {
+        const batchItem: BatchScannedCard = {
+          id: `batch-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+          card: cardToAdd,
+          quantity: qty,
+          isFoil,
+          timestamp: Date.now(),
+        };
+        return combineBatchScannedCards([batchItem, ...prev]);
+      });
 
       // Set inline success feedback banner inside the modal (no bottom popup banner)
       setManualAddSuccess(`Added ${qty}x ${cardToAdd.name} [${cardToAdd.set?.toUpperCase()} #${cardToAdd.collector_number}] ${isFoil ? '✨ Foil' : ''} to binder!`);
@@ -1594,6 +1653,8 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           >
             {isProcessing
               ? (scanEngine === 'hybrid' ? '⚡ Reading text...' : 'Analyzing card...')
+              : isScanningPaused
+              ? '⏸️ Scanning paused'
               : isCrosshairLocked
               ? 'Card locked in!'
               : autoScanEnabled
@@ -1910,7 +1971,18 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
           >
             <div className="flex items-center gap-2">
               <Layers className="w-3.5 h-3.5 text-violet-400" />
-              <span>Current Batch: <strong>{scannedBatchCards.length} card{scannedBatchCards.length === 1 ? '' : 's'}</strong> added</span>
+              {(() => {
+                const totalBatchQty = scannedBatchCards.reduce((acc, c) => acc + (c.quantity || 1), 0);
+                return (
+                  <span>
+                    Current Batch: <strong>{totalBatchQty} card{totalBatchQty === 1 ? '' : 's'}</strong>
+                    {totalBatchQty !== scannedBatchCards.length && (
+                      <span className="text-slate-400 font-normal"> ({scannedBatchCards.length} unique)</span>
+                    )}{' '}
+                    added
+                  </span>
+                );
+              })()}
             </div>
             <div className="flex items-center gap-1 text-[11px] text-slate-400">
               <span>{showBatchDrawer ? 'Hide' : 'View List'}</span>
@@ -1934,14 +2006,14 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                       alt={item.card.name}
                       className="w-full h-full object-cover rounded shadow-xs group-hover:scale-105 transition-transform"
                     />
-                    {item.isFoil && (
-                      <div className="absolute top-1 left-1 bg-amber-400/90 text-slate-950 p-0.5 rounded-full shadow z-10">
-                        <Sparkles className="w-2.5 h-2.5" />
-                      </div>
-                    )}
                     {(item.quantity || 1) > 1 && (
                       <div className="absolute top-1 left-1 bg-emerald-600 text-white text-[9.5px] font-extrabold px-1.5 py-0.2 rounded-full shadow-md border border-emerald-400/80 z-10 font-mono">
                         {item.quantity}x
+                      </div>
+                    )}
+                    {item.isFoil && (
+                      <div className="absolute bottom-1 left-1 bg-amber-400/90 text-slate-950 p-0.5 rounded-full shadow z-10" title="Foil printing">
+                        <Sparkles className="w-2.5 h-2.5" />
                       </div>
                     )}
                     {/* Quick Delete Button */}
@@ -2330,9 +2402,11 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                             ? (foilP > 0 ? `$${foilP.toFixed(2)}` : (regP > 0 ? `$${regP.toFixed(2)}` : 'N/A'))
                             : (regP > 0 ? `$${regP.toFixed(2)}` : (foilP > 0 ? `$${foilP.toFixed(2)}` : 'N/A'));
                           const year = p.released_at ? p.released_at.slice(0, 4) : '';
+                          const pNames = getCardNames(p);
+                          const altPrefix = pNames.hasAlternateName ? `"${pNames.actualName}" · ` : '';
                           return (
                             <option key={p.id} value={p.id} className="bg-slate-900 text-white">
-                              [{p.set?.toUpperCase()}] {p.set_name || p.set} #{p.collector_number} {year ? `(${year})` : ''} - {priceStr}
+                              {altPrefix}[{p.set?.toUpperCase()}] {p.set_name || p.set} #{p.collector_number} {year ? `(${year})` : ''} - {priceStr}
                             </option>
                           );
                         })}
@@ -2589,7 +2663,19 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                     Change Version or Finish
                   </h3>
                   <p className="text-xs text-slate-400 truncate">
-                    {editingBatchItem.card.name} · Currently {editingBatchItem.card.set?.toUpperCase()} #{editingBatchItem.card.collector_number} ({editingBatchItem.isFoil ? 'Foil' : 'Regular'})
+                    {(() => {
+                      const names = getCardNames(editingBatchItem.card);
+                      return (
+                        <>
+                          <span className="font-semibold text-slate-200">{names.actualName}</span>
+                          {names.hasAlternateName && names.subtitle && (
+                            <span className="text-slate-500 font-normal ml-1">
+                              ({names.subtitle})
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()} · Currently {editingBatchItem.card.set?.toUpperCase()} #{editingBatchItem.card.collector_number} ({editingBatchItem.isFoil ? 'Foil' : 'Regular'})
                   </p>
                 </div>
               </div>
@@ -2779,9 +2865,11 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                               ? (foilP > 0 ? `$${foilP.toFixed(2)}` : (regP > 0 ? `$${regP.toFixed(2)}` : 'N/A'))
                               : (regP > 0 ? `$${regP.toFixed(2)}` : (foilP > 0 ? `$${foilP.toFixed(2)}` : 'N/A'));
                             const year = p.released_at ? p.released_at.slice(0, 4) : '';
+                            const pNames = getCardNames(p);
+                            const altPrefix = pNames.hasAlternateName ? `"${pNames.actualName}" · ` : '';
                             return (
                               <option key={p.id} value={p.id} className="bg-slate-900 text-white">
-                                [{p.set?.toUpperCase()}] {p.set_name || p.set} #{p.collector_number} {year ? `(${year})` : ''} - {priceStr}
+                                {altPrefix}[{p.set?.toUpperCase()}] {p.set_name || p.set} #{p.collector_number} {year ? `(${year})` : ''} - {priceStr}
                               </option>
                             );
                           })}

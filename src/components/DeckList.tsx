@@ -490,7 +490,7 @@ export const DeckList: React.FC<DeckListProps> = ({
               await onImportOverwriteDeck(overwrittenDeck, targetDeck);
             } else {
               const existingDeck = targetDeck || decks.find((d) => d.id === overwrittenDeck.id);
-              if (existingDeck) {
+              if (existingDeck && DeckService.hasDeckAnyChanges(existingDeck)) {
                 if (onSaveDeck) {
                   await onSaveDeck(existingDeck);
                 } else {

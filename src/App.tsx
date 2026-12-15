@@ -31,6 +31,7 @@ import { GamechangerService } from './services/gamechangerService';
 import { scrollToTop } from './utils/scrollUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
+import { isSameCardVersionAndFinish, combineCollectionCards } from './utils/cardUtils';
 
 export default function App() {
   const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -425,9 +426,16 @@ export default function App() {
     }
 
     await DeckService.saveDeck(deckToSave);
+    const outcome = DeckService.getLastSaveOutcome(deckToSave.id);
     DeckService.setLastSavedDeck(deckToSave);
     setActiveDeck(deckToSave);
-    showToast(`Saved "${deckToSave.name}"!`, 'success');
+    if (outcome === 'no_changes') {
+      showToast(`No changes to save for "${deckToSave.name}".`, 'info');
+    } else if (outcome === 'saved_no_snapshot') {
+      showToast(`Saved "${deckToSave.name}" (no card list changes).`, 'success');
+    } else {
+      showToast(`Saved "${deckToSave.name}"!`, 'success');
+    }
   };
 
   const handleImportAsNewDeck = async (newDeck: Deck, shouldSaveCurrentDeck: boolean) => {
@@ -468,16 +476,22 @@ export default function App() {
       return;
     }
 
-    // 1. Save existing deck so it gets committed and archived into DeckHistory
-    if (originalDeck) {
+    // 1. Only pre-save existing deck if it has unsaved local edits
+    if (originalDeck && DeckService.hasDeckAnyChanges(originalDeck)) {
       await DeckService.saveDeck({ ...originalDeck, updatedAt: Date.now() });
     }
 
-    // 2. Save newly imported overwritten deck, updating active deck and triggering history snapshot
+    // 2. Save newly imported overwritten deck, updating active deck and triggering a single history snapshot if cards changed
     await DeckService.saveDeck(overwrittenDeck);
     setActiveDeck(overwrittenDeck);
     setActiveTab('decks');
-    showToast(`Deck "${overwrittenDeck.name}" updated! Previous version saved to history.`, 'success');
+    const outcome = DeckService.getLastSaveOutcome(overwrittenDeck.id);
+    showToast(
+      outcome === 'no_changes'
+        ? `Deck "${overwrittenDeck.name}" already matches the imported list — no duplicate snapshot created.`
+        : `Deck "${overwrittenDeck.name}" updated! Previous version saved to history.`,
+      outcome === 'no_changes' ? 'info' : 'success'
+    );
   };
 
   const handleBatchImportCompleted = async (count: number) => {
@@ -825,15 +839,11 @@ export default function App() {
     }
 
     const targetBinderId = targetBinder.id;
+    const targetBinderCards = targetBinder.cards || [];
     
-    // Get latest collection directly to prevent race conditions from double-clicks
-    const latestCollection = DeckService.getLocalCollection();
-    const existing = latestCollection.find(
-      (c) =>
-        c.scryfallId === card.id &&
-        c.isFoil === isFoil &&
-        c.condition === condition &&
-        ((c.binderId || 'binder-main') === targetBinderId)
+    // Look for existing card in this target binder with the exact same version and finish
+    const existing = targetBinderCards.find((c) =>
+      isSameCardVersionAndFinish(c, { ...card, isFoil })
     );
 
     const priceUsd = getTcgplayerMarketPrice(card, isFoil);
@@ -841,7 +851,8 @@ export default function App() {
     if (existing) {
       const updated: CollectionCard = {
         ...existing,
-        quantity: existing.quantity + quantity,
+        quantity: (existing.quantity || 1) + quantity,
+        currentPriceUsd: priceUsd ?? existing.currentPriceUsd,
       };
       await DeckService.saveCollectionCard(updated);
     } else {
@@ -850,6 +861,10 @@ export default function App() {
         scryfallId: card.id,
         binderId: targetBinderId,
         name: card.name,
+        printed_name: card.printed_name,
+        printedName: card.printed_name,
+        flavor_name: card.flavor_name,
+        flavorName: card.flavor_name,
         set: card.set,
         setName: card.set_name,
         collectorNumber: card.collector_number,
@@ -895,14 +910,14 @@ export default function App() {
     const targetBinder = binders.find((b) => b.id === targetBinderId) || binders[0];
     if (!targetBinder) return;
 
-    const binderCards = [...(targetBinder.cards || [])];
+    let binderCards = [...(targetBinder.cards || [])];
 
     // 1. Decrement or remove old card
     const oldIdx = binderCards.findIndex(
-      (c) => c.scryfallId === oldCard.id && c.isFoil === oldFoil
+      (c) => isSameCardVersionAndFinish(c, { ...oldCard, isFoil: oldFoil })
     );
     if (oldIdx >= 0) {
-      if (binderCards[oldIdx].quantity <= quantity) {
+      if ((binderCards[oldIdx].quantity || 1) <= quantity) {
         binderCards.splice(oldIdx, 1);
       } else {
         binderCards[oldIdx] = {
@@ -916,12 +931,12 @@ export default function App() {
     const newPriceUsd = getTcgplayerMarketPrice(newCard, newFoil);
 
     const newIdx = binderCards.findIndex(
-      (c) => c.scryfallId === newCard.id && c.isFoil === newFoil
+      (c) => isSameCardVersionAndFinish(c, { ...newCard, isFoil: newFoil })
     );
     if (newIdx >= 0) {
       binderCards[newIdx] = {
         ...binderCards[newIdx],
-        quantity: binderCards[newIdx].quantity + quantity,
+        quantity: (binderCards[newIdx].quantity || 1) + quantity,
       };
     } else {
       const newColCard: CollectionCard = {
@@ -953,10 +968,12 @@ export default function App() {
       binderCards.unshift(newColCard);
     }
 
+    const consolidatedCards = combineCollectionCards(binderCards);
+
     const updatedBinder: Binder = {
       ...targetBinder,
-      cards: binderCards,
-      cardCount: binderCards.reduce((acc, c) => acc + c.quantity, 0),
+      cards: consolidatedCards,
+      cardCount: consolidatedCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
@@ -975,12 +992,12 @@ export default function App() {
     const targetBinder = binders.find((b) => b.id === targetBinderId) || binders[0];
     if (!targetBinder) return;
 
-    const binderCards = [...(targetBinder.cards || [])];
+    let binderCards = [...(targetBinder.cards || [])];
     const oldIdx = binderCards.findIndex(
-      (c) => c.scryfallId === card.id && c.isFoil === isFoil
+      (c) => isSameCardVersionAndFinish(c, { ...card, isFoil })
     );
     if (oldIdx >= 0) {
-      if (binderCards[oldIdx].quantity <= quantity) {
+      if ((binderCards[oldIdx].quantity || 1) <= quantity) {
         binderCards.splice(oldIdx, 1);
       } else {
         binderCards[oldIdx] = {
@@ -990,10 +1007,12 @@ export default function App() {
       }
     }
 
+    const consolidatedCards = combineCollectionCards(binderCards);
+
     const updatedBinder: Binder = {
       ...targetBinder,
-      cards: binderCards,
-      cardCount: binderCards.reduce((acc, c) => acc + c.quantity, 0),
+      cards: consolidatedCards,
+      cardCount: consolidatedCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
@@ -1449,6 +1468,7 @@ export default function App() {
       <CardScannerModal
         isOpen={isScannerOpen}
         onClose={() => setIsScannerOpen(false)}
+        isPaused={Boolean(inspectedCard || authModalOpen)}
         binders={binders}
         activeBinder={activeBinder}
         onAddCardToBinder={async (card, qty, isFoil, targetBinderId) => {

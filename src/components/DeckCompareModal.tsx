@@ -1,6 +1,6 @@
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X,
   Trash2, 
@@ -19,7 +19,12 @@ import {
   Plus
 } from 'lucide-react';
 import { Deck, DeckHistoryItem, DeckComparisonSummaryResult, DeckCard } from '../types/mtg';
-import { DeckService, parseTimestamp } from '../services/deckService';
+import {
+  DeckService,
+  parseTimestamp,
+  getDeckCardListChangeMetrics,
+  formatDeckChangeIndicator,
+} from '../services/deckService';
 
 interface DeckCompareModalProps {
   isOpen: boolean;
@@ -28,6 +33,7 @@ interface DeckCompareModalProps {
   historyList: DeckHistoryItem[];
   initialBaseId?: string;
   initialTargetId?: string;
+  onHistoryUpdated?: (cleanedHistory: DeckHistoryItem[]) => void;
   onDeleteIteration?: (historyId: string) => Promise<void> | void;
   onAddCard?: (cardName: string, cardData?: DeckCard) => void;
   onRemoveCard?: (cardName: string) => void;
@@ -40,12 +46,20 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   historyList,
   initialBaseId,
   initialTargetId = 'current',
+  onHistoryUpdated,
   onDeleteIteration,
   onAddCard,
   onRemoveCard,
 }) => {
+  const [resolvedHistory, setResolvedHistory] = useState<DeckHistoryItem[]>(historyList);
+
+  // Sync resolvedHistory when prop changes
+  useEffect(() => {
+    setResolvedHistory(historyList);
+  }, [historyList]);
+
   // If initialBaseId is provided, use it; otherwise default to the first (most recent) historical snapshot if available, or 'current'
-  const defaultBaseId = initialBaseId || (historyList.length > 0 ? (historyList[0].id || historyList[0].historyId) : 'current');
+  const defaultBaseId = initialBaseId || (resolvedHistory.length > 0 ? (resolvedHistory[0].id || resolvedHistory[0].historyId) : 'current');
   const [baseId, setBaseId] = useState<string>(defaultBaseId);
   const [targetId, setTargetId] = useState<string>(initialTargetId);
 
@@ -159,8 +173,46 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   // Total cards accounting for individual card quantities (e.g. basic lands or playsets)
   const currentTotalCards = (deck.cards || []).filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((sum, c) => sum + (c.quantity || 1), 0);
 
-  // Helper to format date label
-  const formatIterationLabel = (item: DeckHistoryItem, idx: number): string => {
+  const hasLoadedSnapshotCards = (item?: DeckHistoryItem | null): boolean => {
+    if (!item || !Array.isArray(item.cards)) return false;
+    if (item.cards.length > 0) return true;
+    const expected = item.cardCount ?? item.totalCards;
+    return expected === 0;
+  };
+
+  // Precompute change indicators comparing each iteration against its immediately preceding (older) iteration
+  const iterationChangeIndicators = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < resolvedHistory.length; i++) {
+      const item = resolvedHistory[i];
+      const key = item.id || item.historyId || `idx-${i}`;
+      if (i === resolvedHistory.length - 1) {
+        map.set(key, 'Initial');
+      } else {
+        const prevItem = resolvedHistory[i + 1];
+        if (hasLoadedSnapshotCards(item) && hasLoadedSnapshotCards(prevItem)) {
+          const metrics = getDeckCardListChangeMetrics(prevItem.cards, item.cards);
+          map.set(key, formatDeckChangeIndicator(metrics));
+        }
+      }
+    }
+    return map;
+  }, [resolvedHistory]);
+
+  const currentChangeIndicator = useMemo(() => {
+    if (resolvedHistory.length === 0) return null;
+    const latestSnapshot = resolvedHistory[0];
+    if (!hasLoadedSnapshotCards(latestSnapshot)) return null;
+    const metrics = getDeckCardListChangeMetrics(latestSnapshot.cards, deck.cards || []);
+    return formatDeckChangeIndicator(metrics);
+  }, [resolvedHistory, deck.cards]);
+
+  // Helper to format date label (optionally with change count indicator vs previous iteration)
+  const formatIterationLabel = (
+    item: DeckHistoryItem,
+    idx: number,
+    includeChangeIndicator = true
+  ): string => {
     const ts = parseTimestamp(item.archivedAt);
     const d = new Date(ts);
     const dateStr = !isNaN(d.getTime())
@@ -170,31 +222,38 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
           hour: 'numeric',
           minute: '2-digit',
         })
-      : `Iteration #${historyList.length - idx}`;
+      : `Iteration #${resolvedHistory.length - idx}`;
     const cardsSum = Array.isArray(item.cards) && item.cards.length > 0
       ? item.cards.filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((sum, c) => sum + (c.quantity || 1), 0)
       : undefined;
-    const count = item.cardCount ?? cardsSum ?? item.totalCards ?? 0;
-    return `${dateStr} (${count} cards)`;
+    const count = cardsSum ?? item.cardCount ?? item.totalCards ?? 0;
+    const baseLabel = `${dateStr} (${count} cards)`;
+    if (!includeChangeIndicator) return baseLabel;
+    const key = item.id || item.historyId || `idx-${idx}`;
+    const indicator = iterationChangeIndicators.get(key);
+    return indicator ? `${baseLabel} • ${indicator}` : baseLabel;
   };
 
-  const getIterationName = (id: string): string => {
+  const getIterationName = (id: string, sourceHistory: DeckHistoryItem[] = resolvedHistory): string => {
     if (id === 'current') {
       return `Current Version (Live Draft - ${currentTotalCards} cards)`;
     }
-    const idx = historyList.findIndex((h) => (h.id === id || h.historyId === id));
+    const idx = sourceHistory.findIndex((h) => (h.id === id || h.historyId === id));
     if (idx !== -1) {
-      return formatIterationLabel(historyList[idx], idx);
+      return formatIterationLabel(sourceHistory[idx], idx, false);
     }
     return `Snapshot ${id}`;
   };
 
   // Helper to resolve full cards for an iteration ID
-  const resolveIterationCards = async (id: string): Promise<DeckCard[]> => {
+  const resolveIterationCards = async (
+    id: string,
+    sourceHistory: DeckHistoryItem[] = resolvedHistory
+  ): Promise<DeckCard[]> => {
     if (id === 'current') {
       return deck.cards || [];
     }
-    const item = historyList.find((h) => (h.id === id || h.historyId === id));
+    const item = sourceHistory.find((h) => (h.id === id || h.historyId === id));
     if (item && item.cards && item.cards.length > 0) {
       return item.cards;
     }
@@ -207,9 +266,14 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   };
 
   // Execute comparison via /mtgtools/comparefiles
-  const handleRunComparison = async (overrideBaseId?: string, overrideTargetId?: string) => {
+  const handleRunComparison = async (
+    overrideBaseId?: string,
+    overrideTargetId?: string,
+    sourceHistory?: DeckHistoryItem[]
+  ) => {
     const activeBaseId = overrideBaseId ?? baseId;
     const activeTargetId = overrideTargetId ?? targetId;
+    const historyToUse = sourceHistory ?? resolvedHistory;
     if (!activeBaseId || !activeTargetId) return;
 
     setIsLoading(true);
@@ -217,8 +281,8 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
 
     try {
       const [cardsA, cardsB] = await Promise.all([
-        resolveIterationCards(activeBaseId),
-        resolveIterationCards(activeTargetId),
+        resolveIterationCards(activeBaseId, historyToUse),
+        resolveIterationCards(activeTargetId, historyToUse),
       ]);
 
       const map = new Map<string, DeckCard>();
@@ -227,8 +291,8 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
       cardsB.forEach((c) => map.set(c.name.toLowerCase(), c));
       setCardMap(map);
 
-      const labelA = getIterationName(activeBaseId);
-      const labelB = getIterationName(activeTargetId);
+      const labelA = getIterationName(activeBaseId, historyToUse);
+      const labelB = getIterationName(activeTargetId, historyToUse);
 
       const result = await DeckService.compareDeckIterations(cardsA, cardsB, {
         deckName: deck.name,
@@ -248,18 +312,58 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
     }
   };
 
-  // Sync initial selections and run initial comparison when modal opens
+  // Sync initial selections, hydrate/clean duplicate snapshots, and run initial comparison when modal opens
   useEffect(() => {
-    if (isOpen) {
-      const bId = initialBaseId || (historyList.length > 0 ? (historyList[0].id || historyList[0].historyId) : 'current');
-      const tId = initialTargetId || 'current';
+    if (!isOpen) return;
+
+    let cancelled = false;
+    const init = async () => {
+      let activeHistory = historyList;
+      if (deck?.id) {
+        try {
+          const { history: cleanedHistory } = await DeckService.cleanupDuplicateDeckHistory(
+            deck.id,
+            historyList.length > 0 ? historyList : undefined
+          );
+          if (cancelled) return;
+          activeHistory = cleanedHistory;
+          setResolvedHistory(cleanedHistory);
+          if (onHistoryUpdated) {
+            onHistoryUpdated(cleanedHistory);
+          }
+        } catch (err) {
+          console.warn('[DeckCompareModal] Failed to hydrate/clean history:', err);
+        }
+      }
+
+      if (cancelled) return;
+
+      const hasValidId = (id?: string) =>
+        Boolean(
+          id &&
+            (id === 'current' ||
+              activeHistory.some((h) => h.id === id || h.historyId === id))
+        );
+
+      const fallbackBase =
+        activeHistory.length > 0
+          ? activeHistory[0].id || activeHistory[0].historyId
+          : 'current';
+      const bId = hasValidId(initialBaseId) ? initialBaseId! : fallbackBase;
+      const tId = hasValidId(initialTargetId) ? initialTargetId! : 'current';
+
       setBaseId(bId);
       setTargetId(tId);
       setError(null);
       setCopied(false);
-      handleRunComparison(bId, tId);
-    }
-  }, [isOpen, initialBaseId, initialTargetId]);
+      handleRunComparison(bId, tId, activeHistory);
+    };
+
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialBaseId, initialTargetId, deck.id]);
 
   // Swap Base and Target
   const handleSwap = () => {
@@ -359,7 +463,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
           </button>
         </div>
 
-        {historyList.length === 0 && (
+        {resolvedHistory.length === 0 && (
           <div className="mx-6 mt-4 p-3 rounded-xl bg-violet-950/30 border border-violet-500/20 text-xs text-violet-300 flex items-center gap-2">
             <span>💡</span>
             <span>No saved iterations exist for this deck yet. Save changes to your deck to create historical snapshots for comparison.</span>
@@ -368,7 +472,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
 
         {/* Iteration Selectors Bar */}
         <div className="p-4 bg-slate-950/60 border-b border-slate-800 flex flex-col sm:flex-row items-center gap-3">
-                    {/* Base Iteration Dropdown */}
+          {/* Base Iteration Dropdown */}
           <div className="flex-1 w-full">
             <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
               Base / Older Iteration
@@ -379,8 +483,11 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                 onChange={(e) => handleBaseChange(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-medium text-slate-200 focus:outline-hidden focus:border-violet-500/50"
               >
-                <option value="current">Current Version (Live Draft - {currentTotalCards} cards)</option>
-                {historyList.map((item, idx) => {
+                <option value="current">
+                  Current Version (Live Draft - {currentTotalCards} cards)
+                  {currentChangeIndicator ? ` • ${currentChangeIndicator}` : ''}
+                </option>
+                {resolvedHistory.map((item, idx) => {
                   const optKey = item.id || item.historyId || `base-${idx}`;
                   return (
                     <option key={optKey} value={optKey}>
@@ -394,10 +501,10 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                   type="button"
                   onClick={async () => {
                     await onDeleteIteration(baseId);
-                    const remaining = historyList.filter((h) => (h.id || h.historyId) !== baseId && h.historyId !== baseId);
+                    const remaining = resolvedHistory.filter((h) => (h.id || h.historyId) !== baseId && h.historyId !== baseId);
                     const nextBase = remaining.length > 0 ? (remaining[0].id || remaining[0].historyId) : 'current';
                     setBaseId(nextBase);
-                    handleRunComparison(nextBase, targetId);
+                    handleRunComparison(nextBase, targetId, remaining);
                   }}
                   className="p-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/30 text-rose-400 hover:text-rose-200 transition-colors cursor-pointer shrink-0"
                   title="Delete this historical iteration"
@@ -420,7 +527,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
             </button>
           </div>
 
-                    {/* Target Iteration Dropdown */}
+          {/* Target Iteration Dropdown */}
           <div className="flex-1 w-full">
             <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
               Comparison / Newer Iteration
@@ -431,8 +538,11 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                 onChange={(e) => handleTargetChange(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-medium text-slate-200 focus:outline-hidden focus:border-violet-500/50"
               >
-                <option value="current">Current Version (Live Draft - {currentTotalCards} cards)</option>
-                {historyList.map((item, idx) => {
+                <option value="current">
+                  Current Version (Live Draft - {currentTotalCards} cards)
+                  {currentChangeIndicator ? ` • ${currentChangeIndicator}` : ''}
+                </option>
+                {resolvedHistory.map((item, idx) => {
                   const optKey = item.id || item.historyId || `target-${idx}`;
                   return (
                     <option key={optKey} value={optKey}>
@@ -446,10 +556,10 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                   type="button"
                   onClick={async () => {
                     await onDeleteIteration(targetId);
-                    const remaining = historyList.filter((h) => (h.id || h.historyId) !== targetId && h.historyId !== targetId);
+                    const remaining = resolvedHistory.filter((h) => (h.id || h.historyId) !== targetId && h.historyId !== targetId);
                     const nextTarget = remaining.length > 0 ? (remaining[0].id || remaining[0].historyId) : 'current';
                     setTargetId(nextTarget);
-                    handleRunComparison(baseId, nextTarget);
+                    handleRunComparison(baseId, nextTarget, remaining);
                   }}
                   className="p-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/30 text-rose-400 hover:text-rose-200 transition-colors cursor-pointer shrink-0"
                   title="Delete this historical iteration"

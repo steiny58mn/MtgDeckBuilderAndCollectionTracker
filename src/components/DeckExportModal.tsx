@@ -998,10 +998,13 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
               coverCardUrl: commanderArtUrl || resolvedCards[0]?.imageUrl || target.coverCardUrl,
               updatedAt: Date.now(),
             };
-            await DeckService.saveDeck(target);
-            await DeckService.saveDeck(overwrittenDeck);
             if (onImportOverwriteDeck && !isMultiple) {
               await onImportOverwriteDeck(overwrittenDeck, target);
+            } else {
+              if (DeckService.hasDeckAnyChanges(target)) {
+                await DeckService.saveDeck(target);
+              }
+              await DeckService.saveDeck(overwrittenDeck);
             }
           }
         } else {
