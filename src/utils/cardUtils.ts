@@ -133,6 +133,62 @@ export function isSameCardVersionAndFinish(cardA: any, cardB: any): boolean {
 }
 
 /**
+ * Determines whether two cards represent the EXACT SAME MTG printing (ignoring foil/non-foil finish).
+ * Never falls back to matching different printings that only share a card name.
+ */
+export function isSameCardPrinting(cardA: any, cardB: any): boolean {
+  if (!cardA || !cardB) return false;
+
+  const scryA = String(cardA.scryfallId || cardA.scryfall_id || (isUuidString(cardA.id) ? cardA.id : '')).trim().toLowerCase();
+  const scryB = String(cardB.scryfallId || cardB.scryfall_id || (isUuidString(cardB.id) ? cardB.id : '')).trim().toLowerCase();
+  if (scryA && scryB) {
+    return scryA === scryB;
+  }
+
+  const setA = normalizeSetCode(cardA.set);
+  const setB = normalizeSetCode(cardB.set);
+  const numA = normalizeCollectorNumber(cardA.collectorNumber ?? cardA.collector_number);
+  const numB = normalizeCollectorNumber(cardB.collectorNumber ?? cardB.collector_number);
+
+  if (setA && setB && numA && numB) {
+    return setA === setB && numA === numB;
+  }
+
+  return false;
+}
+
+/**
+ * Counts how many copies of a SPECIFIC card printing are in a given binder,
+ * broken down into non-foil, foil, and total counts.
+ */
+export function getBinderPrintingCounts(
+  collectionCards: CollectionCard[],
+  targetBinderId: string,
+  card: any
+): { total: number; nonFoil: number; foil: number } {
+  if (!card || !Array.isArray(collectionCards) || collectionCards.length === 0) {
+    return { total: 0, nonFoil: 0, foil: 0 };
+  }
+
+  let nonFoil = 0;
+  let foil = 0;
+
+  for (const c of collectionCards) {
+    if (!c) continue;
+    if ((c.binderId || 'binder-main') !== targetBinderId) continue;
+    if (!isSameCardPrinting(c, card)) continue;
+    const qty = typeof c.quantity === 'number' && c.quantity > 0 ? c.quantity : 1;
+    if (c.isFoil) {
+      foil += qty;
+    } else {
+      nonFoil += qty;
+    }
+  }
+
+  return { total: nonFoil + foil, nonFoil, foil };
+}
+
+/**
  * Generates a stable key for grouping and combining cards by their version and finish.
  */
 export function getCardVersionAndFinishKey(card: any): string {

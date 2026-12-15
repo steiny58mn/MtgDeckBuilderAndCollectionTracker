@@ -234,15 +234,15 @@ export default function App() {
   useEffect(() => {
     try {
       const url = new URL(window.location.href);
-      const currentDeckId = activeDeck?.id || null;
-      const currentBinderId = activeBinder?.id || null;
+      const visibleDeckId = activeTab === 'decks' && activeDeck ? activeDeck.id : null;
+      const visibleBinderId = activeTab === 'collection' && activeBinder ? activeBinder.id : null;
 
-      if (activeDeck) {
-        url.searchParams.set('deck', activeDeck.id);
+      if (visibleDeckId) {
+        url.searchParams.set('deck', visibleDeckId);
         url.searchParams.delete('binder');
         url.searchParams.delete('tab');
-      } else if (activeBinder) {
-        url.searchParams.set('binder', activeBinder.id);
+      } else if (visibleBinderId) {
+        url.searchParams.set('binder', visibleBinderId);
         url.searchParams.delete('deck');
         url.searchParams.delete('tab');
       } else {
@@ -258,31 +258,31 @@ export default function App() {
       if (isPopStateNavigationRef.current) {
         // Triggered by browser forward/back button navigation - history state already popped/pushed
         isPopStateNavigationRef.current = false;
-        prevActiveDeckIdRef.current = currentDeckId;
-        prevActiveBinderIdRef.current = currentBinderId;
+        prevActiveDeckIdRef.current = visibleDeckId;
+        prevActiveBinderIdRef.current = visibleBinderId;
         return;
       }
 
-      const didEnterDeck = currentDeckId && currentDeckId !== prevActiveDeckIdRef.current;
-      const didEnterBinder = currentBinderId && currentBinderId !== prevActiveBinderIdRef.current;
+      const didEnterDeck = Boolean(visibleDeckId && visibleDeckId !== prevActiveDeckIdRef.current);
+      const didEnterBinder = Boolean(visibleBinderId && !prevActiveBinderIdRef.current);
 
       if (didEnterDeck || didEnterBinder) {
         // Navigating into a deck or binder from grid -> push new history entry so Back button returns to grid!
         window.history.pushState(
-          { deckId: currentDeckId, binderId: currentBinderId, tab: activeTab },
+          { deckId: visibleDeckId, binderId: visibleBinderId, tab: activeTab },
           '',
           url.toString()
         );
       } else {
         window.history.replaceState(
-          { deckId: currentDeckId, binderId: currentBinderId, tab: activeTab },
+          { deckId: visibleDeckId, binderId: visibleBinderId, tab: activeTab },
           '',
           url.toString()
         );
       }
 
-      prevActiveDeckIdRef.current = currentDeckId;
-      prevActiveBinderIdRef.current = currentBinderId;
+      prevActiveDeckIdRef.current = visibleDeckId;
+      prevActiveBinderIdRef.current = visibleBinderId;
     } catch (err) {
       console.error('URL sync error:', err);
     }
@@ -301,7 +301,15 @@ export default function App() {
       prevActiveDeckIdRef.current = deckId;
       prevActiveBinderIdRef.current = binderId;
 
-      if (deckId) {
+      if (binderId) {
+        const foundBinder = DeckService.getLocalBinders().find(b => b.id === binderId);
+        if (foundBinder) {
+          setActiveBinder(foundBinder);
+          setActiveTab('collection');
+          return;
+        }
+      }
+      if (deckId && tab !== 'collection') {
         const foundDeck = DeckService.getLocalDecks().find(d => d.id === deckId);
         if (foundDeck) {
           setActiveDeck(foundDeck);
@@ -310,24 +318,18 @@ export default function App() {
           return;
         }
       }
-      if (binderId) {
-        const foundBinder = DeckService.getLocalBinders().find(b => b.id === binderId);
-        if (foundBinder) {
-          setActiveBinder(foundBinder);
-          setActiveDeck(null);
-          setActiveTab('collection');
-          return;
-        }
-      }
-      // No deck or binder in URL -> return to main page!
-      setActiveDeck(null);
+      // No deck or binder in URL -> return to main page for the target tab!
       setActiveBinder(null);
-      if (tab && ['decks', 'collection', 'search', 'login'].includes(tab)) {
-        setActiveTab(tab);
-      } else if (wasInBinder) {
-        // Navigating back after clicking on a binder -> return to main binder page!
+      if (tab === 'collection' || (!tab && wasInBinder)) {
+        // Navigating back from a binder -> return to Binders list without discarding background open deck
         setActiveTab('collection');
+      } else if (tab && ['decks', 'search', 'login'].includes(tab)) {
+        if (tab === 'decks') {
+          setActiveDeck(null);
+        }
+        setActiveTab(tab);
       } else {
+        setActiveDeck(null);
         setActiveTab('decks');
       }
     };
@@ -576,7 +578,8 @@ export default function App() {
     card: ScryfallCard,
     category: DeckCategory = 'main',
     quantity: number = 1,
-    isFoil: boolean = false
+    isFoil: boolean = false,
+    silent: boolean = false
   ) => {
     if (!activeDeck) {
       showToast('Please create or select a deck first!', 'info');
@@ -708,12 +711,14 @@ export default function App() {
 
     DeckService.updateDeckInMemory(updatedDeck);
     setActiveDeck(updatedDeck);
-    showToast(
-      `Added ${quantity}x "${card.name}" to ${latestActiveDeck.name}`,
-      'success',
-      'Return to Deck →',
-      () => setActiveTab('decks')
-    );
+    if (!silent) {
+      showToast(
+        `Added ${quantity}x "${card.name}" to ${latestActiveDeck.name}`,
+        'success',
+        'Return to Deck →',
+        () => setActiveTab('decks')
+      );
+    }
   };
 
   // Add card from collection to active deck
@@ -818,9 +823,10 @@ export default function App() {
     isFoil: boolean = false,
     condition: CardCondition = 'NM',
     acquiredPrice?: number,
-    targetBinderIdParam?: string
+    targetBinderIdParam?: string,
+    silent: boolean = false
   ) => {
-    if (!requireAuth('Please sign in or create an account to save cards to your collection binder!', () => handleAddCardToCollection(card, quantity, isFoil, condition, acquiredPrice, targetBinderIdParam))) {
+    if (!requireAuth('Please sign in or create an account to save cards to your collection binder!', () => handleAddCardToCollection(card, quantity, isFoil, condition, acquiredPrice, targetBinderIdParam, silent))) {
       return;
     }
 
@@ -890,12 +896,14 @@ export default function App() {
       await DeckService.saveCollectionCard(newColCard);
     }
 
-    const targetBinderLabel = targetBinder?.name || "Binder";
-    const totalInBinder = (existing ? existing.quantity + quantity : quantity);
-    showToast(
-      `Added ${quantity}x "${card.name}" (${isFoil ? "Foil" : "Regular"}) to ${targetBinderLabel}! (Total in binder: ${totalInBinder})`,
-      "success"
-    );
+    if (!silent) {
+      const targetBinderLabel = targetBinder?.name || "Binder";
+      const totalInBinder = (existing ? existing.quantity + quantity : quantity);
+      showToast(
+        `Added ${quantity}x "${card.name}" (${isFoil ? "Foil" : "Regular"}) to ${targetBinderLabel}! (Total in binder: ${totalInBinder})`,
+        "success"
+      );
+    }
   };
 
   const handleUpdateCardInBinder = async (
@@ -1029,6 +1037,26 @@ export default function App() {
     const newBinder = await DeckService.createBinder(name, description);
     setActiveBinder(newBinder);
     showToast(`Created binder "${name}"`);
+  };
+
+  const handleRenameBinder = async (binderId: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    if (!requireAuth(`Please sign in or create an account to rename this binder!`, () => handleRenameBinder(binderId, trimmed))) {
+      return;
+    }
+
+    const existing = DeckService.getLocalBinders().find((b) => b.id === binderId) || (activeBinder?.id === binderId ? activeBinder : undefined);
+    if (!existing || existing.name === trimmed) return;
+
+    const updatedBinder: Binder = {
+      ...existing,
+      name: trimmed,
+      updatedAt: Date.now(),
+    };
+    await DeckService.saveBinder(updatedBinder);
+    setActiveBinder((current) => (current?.id === binderId ? updatedBinder : current));
+    showToast(`Renamed binder to "${trimmed}"`);
   };
 
   const handleDeleteBinder = async (binderId: string) => {
@@ -1397,18 +1425,15 @@ export default function App() {
               activeBinder={activeBinder}
               onBackToBinders={() => {
                 scrollToTop();
-                if (window.history.length > 1 && (window.history.state?.binderId || new URLSearchParams(window.location.search).has('binder'))) {
-                  window.history.back();
-                } else {
-                  setActiveBinder(null);
-                  setActiveTab('collection');
-                }
+                setActiveBinder(null);
+                setActiveTab('collection');
               }}
               onSelectBinder={(b) => {
                 scrollToTop();
                 setActiveBinder(b);
               }}
               onCreateBinder={handleCreateBinder}
+              onRenameBinder={handleRenameBinder}
               onDeleteBinder={handleDeleteBinder}
               activeDeck={activeDeck}
               onUpdateCollectionCard={handleUpdateCollectionCard}
@@ -1430,6 +1455,7 @@ export default function App() {
                 setActiveBinder(b);
               }}
               onCreateBinder={handleCreateBinder}
+              onRenameBinder={handleRenameBinder}
               onDeleteBinder={handleDeleteBinder}
             />
           )
@@ -1455,9 +1481,9 @@ export default function App() {
               const effectiveFoil = isFoil !== undefined
                 ? isFoil
                 : (!cardCanBeNonfoil(card) && cardCanBeFoil(card));
-              handleAddCardToDeck(card, category, 1, effectiveFoil);
+              handleAddCardToDeck(card, category, 1, effectiveFoil, true);
             }}
-            onQuickAddToCollection={(card, isFoil) => handleAddCardToCollection(card, 1, isFoil || false, 'NM')}
+            onQuickAddToCollection={(card, isFoil) => handleAddCardToCollection(card, 1, isFoil || false, 'NM', undefined, undefined, true)}
             onReturnToDeck={() => setActiveTab('decks')}
             onReturnToBinder={() => setActiveTab('collection')}
           />

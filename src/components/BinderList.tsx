@@ -1,7 +1,7 @@
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ConfirmModal } from './ConfirmModal';
-import { Bookmark, Search, FolderPlus, Trash2, X, ExternalLink, Upload } from 'lucide-react';
+import { Bookmark, Search, FolderPlus, Trash2, X, ExternalLink, Upload, Pencil, Check } from 'lucide-react';
 import { Binder } from '../types/mtg';
 import { BinderImportModal } from './BinderImportModal';
 import { ScrollToTopButton } from './ScrollToTopButton';
@@ -11,6 +11,7 @@ interface BinderListProps {
   binders: Binder[];
   onSelectBinder: (binder: Binder) => void;
   onCreateBinder: (name: string, description?: string) => void;
+  onRenameBinder?: (binderId: string, newName: string) => Promise<void> | void;
   onDeleteBinder: (binderId: string) => void;
 }
 
@@ -18,9 +19,13 @@ export const BinderList: React.FC<BinderListProps> = ({
   binders,
   onSelectBinder,
   onCreateBinder,
+  onRenameBinder,
   onDeleteBinder,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [renamingBinderId, setRenamingBinderId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   useBodyScrollLock(showCreateModal || showImportModal);
@@ -48,6 +53,32 @@ export const BinderList: React.FC<BinderListProps> = ({
       console.warn(`[BinderList] ⚠️ Showing "No binders found": all ${binders.length} binder(s) were filtered out by search query "${searchQuery}".`);
     }
   }, [binders, filteredBinders.length, searchQuery]);
+
+  const startRenaming = (binder: Binder, e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setRenamingBinderId(binder.id);
+    setRenameValue(binder.name);
+    setTimeout(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }, 0);
+  };
+
+  const cancelRenaming = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setRenamingBinderId(null);
+    setRenameValue('');
+  };
+
+  const commitRenaming = async (binder: Binder, e?: React.FormEvent | React.MouseEvent) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    const trimmed = renameValue.trim();
+    setRenamingBinderId(null);
+    if (!trimmed || trimmed === binder.name || !onRenameBinder) return;
+    await onRenameBinder(binder.id, trimmed);
+  };
 
   return (
     <div className="space-y-6">
@@ -86,74 +117,133 @@ export const BinderList: React.FC<BinderListProps> = ({
 
       {filteredBinders.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {filteredBinders.map((binder) => (
-            <div
-              key={binder.id}
-              onClick={(e) => {
-                if (e.ctrlKey || e.metaKey) {
-                  window.open(`?binder=${encodeURIComponent(binder.id)}`, '_blank');
-                  return;
-                }
-                onSelectBinder(binder);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  window.open(`?binder=${encodeURIComponent(binder.id)}`, '_blank');
-                }
-              }}
-              className="group p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/60 rounded-2xl shadow-xl transition-all duration-200 hover:-translate-y-1 cursor-pointer flex flex-col justify-between relative"
-            >
-              <div className="flex items-start justify-between mb-4">
-                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 shadow-inner">
-                  <Bookmark className="w-6 h-6 text-emerald-500" />
+          {filteredBinders.map((binder) => {
+            const isRenaming = renamingBinderId === binder.id;
+            return (
+              <div
+                key={binder.id}
+                onClick={(e) => {
+                  if (isRenaming) return;
+                  if (e.ctrlKey || e.metaKey) {
+                    window.open(`?binder=${encodeURIComponent(binder.id)}`, '_blank');
+                    return;
+                  }
+                  onSelectBinder(binder);
+                }}
+                onAuxClick={(e) => {
+                  if (isRenaming) return;
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    window.open(`?binder=${encodeURIComponent(binder.id)}`, '_blank');
+                  }
+                }}
+                className="group p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/60 rounded-2xl shadow-xl transition-all duration-200 hover:-translate-y-1 cursor-pointer flex flex-col justify-between relative"
+              >
+                <div className="flex items-start justify-between mb-4">
+                  <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 shadow-inner">
+                    <Bookmark className="w-6 h-6 text-emerald-500" />
+                  </div>
+                  <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                    {onRenameBinder && !isRenaming && (
+                      <button
+                        type="button"
+                        onClick={(e) => startRenaming(binder, e)}
+                        className="p-1.5 rounded-md bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-emerald-400 transition-colors cursor-pointer"
+                        title="Rename Binder"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    )}
+                    <a
+                      href={`?binder=${encodeURIComponent(binder.id)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="p-1.5 rounded-md bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-sky-300 transition-colors inline-flex items-center justify-center cursor-pointer"
+                      title="Open binder in new tab"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmState({
+                          isOpen: true,
+                          title: 'Delete Binder',
+                          message: `Are you sure you want to delete the binder "${binder.name}"? Cards within the binder will remain in your collection.`,
+                          onConfirm: () => onDeleteBinder(binder.id)
+                        });
+                      }}
+                      className="p-1.5 rounded-md bg-slate-800 text-slate-400 hover:bg-rose-900/40 hover:text-rose-400 transition-colors"
+                      title="Delete Binder"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
-                  <a
-                    href={`?binder=${encodeURIComponent(binder.id)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="p-1.5 rounded-md bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-sky-300 transition-colors inline-flex items-center justify-center cursor-pointer"
-                    title="Open binder in new tab"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmState({
-                        isOpen: true,
-                        title: 'Delete Binder',
-                        message: `Are you sure you want to delete the binder "${binder.name}"? Cards within the binder will remain in your collection.`,
-                        onConfirm: () => onDeleteBinder(binder.id)
-                      });
-                    }}
-                    className="p-1.5 rounded-md bg-slate-800 text-slate-400 hover:bg-rose-900/40 hover:text-rose-400 transition-colors"
-                    title="Delete Binder"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                <div>
+                  {isRenaming ? (
+                    <form
+                      onSubmit={(e) => commitRenaming(binder, e)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="space-y-2"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setRenamingBinderId(null);
+                              setRenameValue('');
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-slate-950 border border-emerald-500/70 rounded-lg text-sm font-bold text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          placeholder="Binder name..."
+                          aria-label="Rename binder"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!renameValue.trim()}
+                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer shrink-0"
+                          title="Save name (Enter)"
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelRenaming}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer shrink-0"
+                          title="Cancel (Esc)"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-500 line-clamp-2 min-h-[32px]">{binder.description || 'No description'}</p>
+                    </form>
+                  ) : (
+                    <a
+                      href={`?binder=${encodeURIComponent(binder.id)}`}
+                      onClick={(e) => {
+                        if (!e.ctrlKey && !e.metaKey && e.button === 0) {
+                          e.preventDefault();
+                          scrollToTop();
+                          onSelectBinder(binder);
+                        }
+                      }}
+                      className="block text-left"
+                    >
+                      <h3 className="text-lg font-bold text-slate-100 group-hover:text-emerald-400 transition-colors line-clamp-1">{binder.name}</h3>
+                      <p className="text-xs text-slate-500 mt-1 line-clamp-2 min-h-[32px]">{binder.description || 'No description'}</p>
+                    </a>
+                  )}
                 </div>
               </div>
-              <div>
-                <a
-                  href={`?binder=${encodeURIComponent(binder.id)}`}
-                  onClick={(e) => {
-                    if (!e.ctrlKey && !e.metaKey && e.button === 0) {
-                      e.preventDefault();
-                      scrollToTop();
-                      onSelectBinder(binder);
-                    }
-                  }}
-                  className="block text-left"
-                >
-                  <h3 className="text-lg font-bold text-slate-100 group-hover:text-emerald-400 transition-colors line-clamp-1">{binder.name}</h3>
-                  <p className="text-xs text-slate-500 mt-1 line-clamp-2 min-h-[32px]">{binder.description || 'No description'}</p>
-                </a>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center p-12 bg-slate-900/50 border border-slate-800 border-dashed rounded-2xl">

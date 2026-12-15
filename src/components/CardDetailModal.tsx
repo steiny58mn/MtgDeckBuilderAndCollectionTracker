@@ -19,6 +19,7 @@ import { getCardImageUrl, getCardBackImageUrl, getCardById, fetchCardPrints, han
 import { DeckService } from '../services/deckService';
 import { ManaCostBadge } from './ManaCostBadge';
 import { getCardNames } from '../utils/cardNameUtils';
+import { getBinderPrintingCounts } from '../utils/cardUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardLegalInCommander, getCardEffectiveColors, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
 
 interface CardDetailModalProps {
@@ -99,28 +100,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const currentEffectiveBinderId = localBinderId || activeBinder?.id || (binders && binders[0]?.id) || "binder-main";
 
   const binderCounts = React.useMemo(() => {
-    if (!displayCard) return { total: 0, regular: 0, foil: 0 };
-    const curScryId = displayCard.id || (displayCard as any).scryfallId;
-    const curSet = (displayCard.set || "").toLowerCase().trim();
-    const curColNum = (displayCard.collector_number || (displayCard as any).collectorNumber || "").toString().trim().toLowerCase();
-
-    const matching = collectionCards.filter((c) => {
-      if ((c.binderId || "binder-main") !== currentEffectiveBinderId) return false;
-      if (curScryId && c.scryfallId && c.scryfallId === curScryId) return true;
-      const cSet = (c.set || "").toLowerCase().trim();
-      const cNum = (c.collectorNumber || c.collector_number || "").toString().trim().toLowerCase();
-      if (curSet && curColNum && cSet && cNum) {
-        return cSet === curSet && cNum === curColNum;
-      }
-      if (!curScryId && (!curSet || !curColNum)) {
-        const cleanName = (displayCard.name || "").split(" // ")[0].toLowerCase().trim();
-        return (c.name || "").split(" // ")[0].toLowerCase().trim() === cleanName;
-      }
-      return false;
-    });
-    const regular = matching.filter((c) => !c.isFoil).reduce((s, c) => s + c.quantity, 0);
-    const foil = matching.filter((c) => c.isFoil).reduce((s, c) => s + c.quantity, 0);
-    return { total: regular + foil, regular, foil };
+    const counts = getBinderPrintingCounts(collectionCards, currentEffectiveBinderId, displayCard);
+    return { total: counts.total, regular: counts.nonFoil, foil: counts.foil };
   }, [displayCard, collectionCards, currentEffectiveBinderId]);
   const [showPrintings, setShowPrintings] = useState(false);
   const [printingsList, setPrintingsList] = useState<ScryfallCard[]>([]);
@@ -984,22 +965,22 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                     ) : null}
                   </div>
 
-                  {/* Quantity In Binder Badge */}
+                  {/* Quantity In Binder Badge (this specific printing) */}
                   <div
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors shadow-xs ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors shadow-xs flex-wrap ${
                       binderCounts.total > 0
                         ? "bg-emerald-950/80 border-emerald-500/50 text-emerald-300"
                         : "bg-slate-900 border-slate-800 text-slate-400"
                     }`}
-                    title={`Currently ${binderCounts.total} copies in this binder (${binderCounts.regular} regular, ${binderCounts.foil} foil)`}
+                    title={`Currently ${binderCounts.total} copies of this printing in this binder (${binderCounts.regular} non-foil, ${binderCounts.foil} foil)`}
                   >
                     <Bookmark className={`w-3 h-3 ${binderCounts.total > 0 ? "text-emerald-400" : "text-slate-500"}`} />
-                    <span>In Binder: <strong className="font-mono text-emerald-200">${binderCounts.total}</strong></span>
-                    {binderCounts.total > 0 && (
-                      <span className="text-[10px] text-slate-400 font-normal">
-                        (${binderCounts.regular} reg${binderCounts.foil > 0 ? `, ${binderCounts.foil} foil` : ""})
-                      </span>
-                    )}
+                    <span>In Binder: <strong className="font-mono text-emerald-200">{binderCounts.total}</strong></span>
+                    <span className="text-[10px] font-mono font-semibold text-slate-300">
+                      (<span className={binderCounts.regular > 0 ? "text-emerald-300" : "text-slate-500"}>{binderCounts.regular} Non-Foil</span>
+                      {" · "}
+                      <span className={binderCounts.foil > 0 ? "text-fuchsia-300" : "text-slate-500"}>{binderCounts.foil} Foil</span>)
+                    </span>
                   </div>
                 </div>
 

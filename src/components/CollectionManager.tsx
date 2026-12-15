@@ -39,7 +39,8 @@ import {
   ExternalLink,
   Flame,
   ShieldAlert,
-  Scroll
+  Scroll,
+  Pencil
 } from 'lucide-react';
 import { CollectionCard, Deck, CardCondition, ScryfallCard, Binder } from '../types/mtg';
 import { getCardNames, getCanonicalCardName } from '../utils/cardNameUtils';
@@ -139,6 +140,7 @@ interface CollectionManagerProps {
   onBackToBinders?: () => void;
   onSelectBinder?: (binder: Binder) => void;
   onCreateBinder?: (name: string, description?: string) => Promise<void> | void;
+  onRenameBinder?: (binderId: string, newName: string) => Promise<void> | void;
   onDeleteBinder?: (binderId: string) => Promise<void> | void;
   activeDeck: Deck | null;
   onUpdateCollectionCard: (card: CollectionCard) => void;
@@ -157,6 +159,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   onBackToBinders,
   onSelectBinder,
   onCreateBinder,
+  onRenameBinder,
   onDeleteBinder,
   activeDeck,
   onUpdateCollectionCard,
@@ -170,10 +173,15 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const [selectedBinderFilter, setSelectedBinderFilter] = useState<string>(
     activeBinder ? activeBinder.id : 'all'
   );
+  const [isRenamingBinder, setIsRenamingBinder] = useState(false);
+  const [renameBinderValue, setRenameBinderValue] = useState('');
+  const renameBinderInputRef = useRef<HTMLInputElement | null>(null);
 
   // Always scroll back to top of screen when entering or switching a binder
   useEffect(() => {
     scrollToTop();
+    setIsRenamingBinder(false);
+    setRenameBinderValue('');
   }, [activeBinder?.id]);
 
 
@@ -839,11 +847,94 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               </button>
             )}
             <Bookmark className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="text-xs font-bold text-slate-200 uppercase tracking-wider truncate">
-              {selectedBinderFilter !== 'all' 
-                ? (binders.find((b) => b.id === selectedBinderFilter)?.name || 'Binder')
-                : 'Collection Binders'}
-            </span>
+            {(() => {
+              const currentBinderObj =
+                selectedBinderFilter !== 'all'
+                  ? binders.find((b) => b.id === selectedBinderFilter) || activeBinder
+                  : null;
+              const canRename = Boolean(currentBinderObj && onRenameBinder);
+
+              if (canRename && isRenamingBinder && currentBinderObj) {
+                return (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = renameBinderValue.trim();
+                      setIsRenamingBinder(false);
+                      if (!trimmed || trimmed === currentBinderObj.name || !onRenameBinder) return;
+                      await onRenameBinder(currentBinderObj.id, trimmed);
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      ref={renameBinderInputRef}
+                      type="text"
+                      value={renameBinderValue}
+                      onChange={(e) => setRenameBinderValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setIsRenamingBinder(false);
+                          setRenameBinderValue(currentBinderObj.name);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-950 border border-emerald-500/70 text-xs font-bold text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500 min-w-[140px] sm:min-w-[200px]"
+                      placeholder="Binder name..."
+                      aria-label="Rename binder"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!renameBinderValue.trim()}
+                      className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer"
+                      title="Save name (Enter)"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRenamingBinder(false);
+                        setRenameBinderValue(currentBinderObj.name);
+                      }}
+                      className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                      title="Cancel (Esc)"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                );
+              }
+
+              const startInlineRename = () => {
+                if (!currentBinderObj) return;
+                setRenameBinderValue(currentBinderObj.name);
+                setIsRenamingBinder(true);
+                setTimeout(() => {
+                  renameBinderInputRef.current?.focus();
+                  renameBinderInputRef.current?.select();
+                }, 0);
+              };
+
+              return (
+                <>
+                  {canRename && currentBinderObj ? (
+                    <button
+                      type="button"
+                      onClick={startInlineRename}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200 hover:text-emerald-300 uppercase tracking-wider truncate cursor-pointer group/rename"
+                      title={`Click to rename "${currentBinderObj.name}"`}
+                    >
+                      <span className="truncate">{currentBinderObj.name}</span>
+                      <Pencil className="w-3 h-3 text-slate-400 group-hover/rename:text-emerald-400 shrink-0 transition-colors" />
+                    </button>
+                  ) : (
+                    <span className="text-xs font-bold text-slate-200 uppercase tracking-wider truncate">
+                      {currentBinderObj ? currentBinderObj.name : 'Collection Binders'}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {activeBinder && (
               <a
                 href={`?binder=${encodeURIComponent(activeBinder.id)}`}
