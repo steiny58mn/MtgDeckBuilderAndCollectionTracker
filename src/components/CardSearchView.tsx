@@ -637,6 +637,28 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   
   const [autocompleteItems, setAutocompleteItems] = useState<string[]>([]);
   const [showAutocomplete, setShowAutocomplete] = useState(false);
+  const [activeAutocompleteIndex, setActiveAutocompleteIndex] = useState<number>(-1);
+  const autocompleteListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setActiveAutocompleteIndex(-1);
+  }, [autocompleteItems]);
+
+  useEffect(() => {
+    if (!showAutocomplete) {
+      setActiveAutocompleteIndex(-1);
+    }
+  }, [showAutocomplete]);
+
+  useEffect(() => {
+    if (!showAutocomplete || activeAutocompleteIndex < 0) return;
+    const listEl = autocompleteListRef.current;
+    if (!listEl) return;
+    const activeEl = listEl.querySelector(`[data-autocomplete-idx="${activeAutocompleteIndex}"]`) as HTMLElement | null;
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeAutocompleteIndex, showAutocomplete]);
   const [results, setResults] = useState<ScryfallCard[]>([]);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
@@ -675,9 +697,11 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
 
 const displayedCards = useMemo(() => {
     let list = results.filter((card) => {
-      const formatToCheck = activeDeck?.format || selectedFormat;
-      if (hideBannedCards && formatToCheck && card.legalities && card.legalities[formatToCheck] === 'banned') {
-        return false;
+      if (isDeckContext) {
+        const formatToCheck = activeDeck?.format || selectedFormat;
+        if (hideBannedCards && formatToCheck && card.legalities && card.legalities[formatToCheck] === 'banned') {
+          return false;
+        }
       }
       // When searching specifically for primary commanders, filter to commanders only if no search query
       if (isDeckContext && isCommanderDeck && !hasCommander && !searchTerm.trim() && targetDeckCategory === 'commander') {
@@ -891,9 +915,9 @@ const displayedCards = useMemo(() => {
         }
       }
     } else {
-      // In binder context, we might still want to apply the explicit format dropdown filter if the user selected one
+      // In binder context, only apply the explicit format dropdown filter if the user selected one (never hide banned cards)
       if (selectedFormat && selectedFormat !== 'casual') {
-        boundaryClauses.push(hideBannedCards ? `format:${selectedFormat}` : `(format:${selectedFormat} or banned:${selectedFormat})`);
+        boundaryClauses.push(`(format:${selectedFormat} or banned:${selectedFormat})`);
       }
     }
 
@@ -1681,17 +1705,79 @@ const displayedCards = useMemo(() => {
               ref={searchInputRef}
               type="text"
               value={searchTerm}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={showAutocomplete && autocompleteItems.length > 0}
+              aria-controls="card-search-autocomplete-list"
+              aria-activedescendant={
+                showAutocomplete && activeAutocompleteIndex >= 0
+                  ? `card-search-autocomplete-opt-${activeAutocompleteIndex}`
+                  : undefined
+              }
               onChange={(e) => {
                 setSearchTerm(e.target.value);
                 setShowAutocomplete(true);
+                setActiveAutocompleteIndex(-1);
               }}
               onFocus={() => setShowAutocomplete(true)}
               onBlur={() => setTimeout(() => setShowAutocomplete(false), 200)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'ArrowDown' && autocompleteItems.length > 0) {
+                  e.preventDefault();
+                  if (!showAutocomplete) {
+                    setShowAutocomplete(true);
+                    setActiveAutocompleteIndex(0);
+                  } else {
+                    setActiveAutocompleteIndex((prev) => (prev + 1) % autocompleteItems.length);
+                  }
+                  return;
+                }
+                if (e.key === 'ArrowUp' && showAutocomplete && autocompleteItems.length > 0) {
+                  e.preventDefault();
+                  setActiveAutocompleteIndex((prev) =>
+                    prev <= 0 ? autocompleteItems.length - 1 : prev - 1
+                  );
+                  return;
+                }
+                if (e.key === 'Escape' && showAutocomplete) {
                   e.preventDefault();
                   setShowAutocomplete(false);
-                  executeSearch(1, false);
+                  setActiveAutocompleteIndex(-1);
+                  return;
+                }
+                if (
+                  e.key === 'Tab' &&
+                  showAutocomplete &&
+                  activeAutocompleteIndex >= 0 &&
+                  activeAutocompleteIndex < autocompleteItems.length
+                ) {
+                  e.preventDefault();
+                  const selected = autocompleteItems[activeAutocompleteIndex];
+                  const newTerm = `!"${selected}"`;
+                  setSearchTerm(newTerm);
+                  setShowAutocomplete(false);
+                  setActiveAutocompleteIndex(-1);
+                  executeSearch(1, false, newTerm);
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (
+                    showAutocomplete &&
+                    activeAutocompleteIndex >= 0 &&
+                    activeAutocompleteIndex < autocompleteItems.length
+                  ) {
+                    const selected = autocompleteItems[activeAutocompleteIndex];
+                    const newTerm = `!"${selected}"`;
+                    setSearchTerm(newTerm);
+                    setShowAutocomplete(false);
+                    setActiveAutocompleteIndex(-1);
+                    executeSearch(1, false, newTerm);
+                  } else {
+                    setShowAutocomplete(false);
+                    setActiveAutocompleteIndex(-1);
+                    executeSearch(1, false);
+                  }
                 }
               }}
               placeholder={isCommanderDeck && !hasCommander ? 'Search legal commanders by name, color, or rules text...' : 'Search 30,000+ Magic cards by name or syntax (e.g. "Rhystic Study", "Lightning Bolt")...'}
@@ -1719,6 +1805,7 @@ const displayedCards = useMemo(() => {
               type="button"
               onClick={() => {
                 setShowAutocomplete(false);
+                setActiveAutocompleteIndex(-1);
                 executeSearch(1, false);
               }}
               disabled={loading}
@@ -1732,22 +1819,42 @@ const displayedCards = useMemo(() => {
 
           {/* Autocomplete Dropdown */}
           {showAutocomplete && autocompleteItems.length > 0 && (
-            <div className="absolute left-0 right-0 top-full mt-1 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl z-30 overflow-hidden max-h-60 overflow-y-auto">
-              {autocompleteItems.map((item) => (
-                <button
-                  key={item}
-                  onClick={() => {
-                    const newTerm = `!"${item}"`;
-                    setSearchTerm(newTerm);
-                    setShowAutocomplete(false);
-                    executeSearch(1, false, newTerm);
-                  }}
-                  className="w-full text-left px-4 py-2 text-xs text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-between transition-colors"
-                >
-                  <span>{item}</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-              ))}
+            <div
+              ref={autocompleteListRef}
+              id="card-search-autocomplete-list"
+              role="listbox"
+              className="absolute left-0 right-0 top-full mt-1 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl z-30 overflow-hidden max-h-60 overflow-y-auto"
+            >
+              {autocompleteItems.map((item, idx) => {
+                const isActiveOpt = idx === activeAutocompleteIndex;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    id={`card-search-autocomplete-opt-${idx}`}
+                    data-autocomplete-idx={idx}
+                    role="option"
+                    aria-selected={isActiveOpt}
+                    onMouseEnter={() => setActiveAutocompleteIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      const newTerm = `!"${item}"`;
+                      setSearchTerm(newTerm);
+                      setShowAutocomplete(false);
+                      setActiveAutocompleteIndex(-1);
+                      executeSearch(1, false, newTerm);
+                    }}
+                    className={`w-full text-left px-4 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                      isActiveOpt
+                        ? 'bg-fuchsia-600/25 text-white font-semibold border-l-2 border-fuchsia-400'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white border-l-2 border-transparent'
+                    }`}
+                  >
+                    <span>{item}</span>
+                    <ChevronRight className={`w-3.5 h-3.5 ${isActiveOpt ? 'text-fuchsia-300' : 'text-slate-500'}`} />
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1896,23 +2003,25 @@ const displayedCards = useMemo(() => {
               {isAdvancedFiltersOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
 
-            {/* Hide Banned Cards Toggle */}
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-300 cursor-pointer hover:border-slate-700 transition-colors">
-              <input
-                type="checkbox"
-                checked={hideBannedCards}
-                onChange={(e) => {
-                  const val = e.target.checked;
-                  setHideBannedCards(val);
-                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                  setTimeout(() => {
-                    executeSearch(1, false);
-                  }, 50);
-                }}
-                className="rounded border-slate-700 text-fuchsia-600 focus:ring-fuchsia-500 bg-slate-900 w-3.5 h-3.5 cursor-pointer"
-              />
-              <span>Hide Banned ({activeDeck?.format || selectedFormat || 'Commander'})</span>
-            </label>
+            {/* Hide Banned Cards Toggle (Deck context only) */}
+            {!isBinderContext && (
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-300 cursor-pointer hover:border-slate-700 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={hideBannedCards}
+                  onChange={(e) => {
+                    const val = e.target.checked;
+                    setHideBannedCards(val);
+                    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                    setTimeout(() => {
+                      executeSearch(1, false);
+                    }, 50);
+                  }}
+                  className="rounded border-slate-700 text-fuchsia-600 focus:ring-fuchsia-500 bg-slate-900 w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>Hide Banned ({activeDeck?.format || selectedFormat || 'Commander'})</span>
+              </label>
+            )}
           </div>
         </div>
 
