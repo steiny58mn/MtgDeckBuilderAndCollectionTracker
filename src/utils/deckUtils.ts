@@ -251,6 +251,8 @@ export interface CrossDeckUsage {
 export function buildCrossDeckUsageMap(decks: Deck[]): Map<string, CrossDeckUsage> {
   const map = new Map<string, CrossDeckUsage>();
   (decks || []).forEach((d) => {
+    // Archived decks remain accessible but do not claim copies or count against in-use totals
+    if (d.isArchived) return;
     (d.cards || []).forEach((c) => {
       const cat = (c.category || 'main').toLowerCase();
       // Maybeboard is not part of the active deck and does not claim collection copies

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { 
   Deck, 
   CollectionCard, 
@@ -18,20 +18,29 @@ import { DeckService, SyncStatus } from './services/deckService';
 import { AuthService, UserDto } from './services/authService';
 import { Navbar } from './components/Navbar';
 import { DeckList } from './components/DeckList';
-import { DeckBuilder } from './components/DeckBuilder';
-import { CollectionManager } from './components/CollectionManager';
-import { CardSearchView } from './components/CardSearchView';
-import { CardDetailModal } from './components/CardDetailModal';
-import { CardScannerModal } from './components/CardScannerModal';
 import { BinderList } from './components/BinderList';
-import { AuthModal, AuthMode } from './components/AuthModal';
-import { LoginPage } from './components/LoginPage';
+import type { AuthMode } from './components/AuthModal';
 import { getCardImageUrl, getCardBackImageUrl, cardByIdCache } from './services/api';
 import { GamechangerService } from './services/gamechangerService';
 import { scrollToTop } from './utils/scrollUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
+
+const DeckBuilder = lazy(() => import('./components/DeckBuilder').then((m) => ({ default: m.DeckBuilder })));
+const CollectionManager = lazy(() => import('./components/CollectionManager').then((m) => ({ default: m.CollectionManager })));
+const CardSearchView = lazy(() => import('./components/CardSearchView').then((m) => ({ default: m.CardSearchView })));
+const CardDetailModal = lazy(() => import('./components/CardDetailModal').then((m) => ({ default: m.CardDetailModal })));
+const CardScannerModal = lazy(() => import('./components/CardScannerModal').then((m) => ({ default: m.CardScannerModal })));
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const LoginPage = lazy(() => import('./components/LoginPage').then((m) => ({ default: m.LoginPage })));
+
+const ViewLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading view…' }) => (
+  <div className="flex flex-col items-center justify-center py-24 text-slate-400">
+    <div className="w-8 h-8 rounded-full border-2 border-slate-700 border-t-fuchsia-400 animate-spin mb-3" />
+    <span className="text-xs font-medium tracking-wide">{label}</span>
+  </div>
+);
 
 export default function App() {
   const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -47,6 +56,12 @@ export default function App() {
     }
     return 'decks';
   });
+  const [hasVisitedSearch, setHasVisitedSearch] = useState<boolean>(() => activeTab === 'search');
+  useEffect(() => {
+    if (activeTab === 'search' && !hasVisitedSearch) {
+      setHasVisitedSearch(true);
+    }
+  }, [activeTab, hasVisitedSearch]);
   const [searchContext, setSearchContext] = useState<'deck' | 'binder'>('deck');
   const [searchTargetCategory, setSearchTargetCategory] = useState<DeckCategory>('main');
   const [searchPartnerMode, setSearchPartnerMode] = useState<boolean>(false);
@@ -557,11 +572,57 @@ export default function App() {
     showToast('Deck deleted');
   };
 
+  const handleToggleArchiveDeck = async (sourceDeck: Deck, nextArchived: boolean) => {
+    const updatedDeck: Deck = {
+      ...sourceDeck,
+      isArchived: nextArchived,
+      archivedAt: nextArchived ? Date.now() : undefined,
+      updatedAt: Date.now(),
+    };
+
+    if (!AuthService.isLoggedIn()) {
+      DeckService.updateDeckInMemory(updatedDeck);
+      if (activeDeck?.id === sourceDeck.id) {
+        setActiveDeck(updatedDeck);
+      }
+      showToast(
+        nextArchived
+          ? `Archived "${sourceDeck.name}" — excluded from in-use card counts.`
+          : `Unarchived "${sourceDeck.name}".`,
+        'info',
+        'Undo',
+        () => {
+          void handleToggleArchiveDeck(updatedDeck, !nextArchived);
+        }
+      );
+      return;
+    }
+
+    const saved = await DeckService.setDeckArchived(sourceDeck.id, nextArchived);
+    const effective = saved || updatedDeck;
+    if (activeDeck?.id === sourceDeck.id) {
+      setActiveDeck(effective);
+    }
+
+    showToast(
+      nextArchived
+        ? `Archived "${sourceDeck.name}" — cards no longer count as in use.`
+        : `Restored "${sourceDeck.name}" to active decks.`,
+      'success',
+      'Undo',
+      () => {
+        void handleToggleArchiveDeck(effective, !nextArchived);
+      }
+    );
+  };
+
   const handleDuplicateDeck = async (sourceDeck: Deck) => {
     const duplicated: Deck = {
       ...sourceDeck,
       id: `deck-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       name: `${sourceDeck.name} (Copy)`,
+      isArchived: false,
+      archivedAt: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       cards: sourceDeck.cards.map((c) => ({
@@ -1146,7 +1207,7 @@ export default function App() {
     if (!requireAuth('Please sign in or create an account to update cards in your collection!', () => handleUpdateCollectionCard(card))) {
       return;
     }
-    await DeckService.saveCollectionCard(card);
+    await DeckService.saveCollectionCard(card, { debounceMs: 400 });
   };
 
   const handleToggleCardFoil = async (
@@ -1170,8 +1231,19 @@ export default function App() {
   };
 
   const handleDeleteCollectionCard = async (cardId: string) => {
-    await DeckService.deleteCollectionCard(cardId);
-    showToast('Removed from binder');
+    const removed = await DeckService.deleteCollectionCard(cardId, { debounceMs: 400 });
+    if (removed) {
+      showToast(
+        `Removed ${removed.card.quantity > 1 ? `${removed.card.quantity}x ` : ''}"${removed.card.name}" from binder`,
+        'info',
+        'Undo',
+        () => {
+          void DeckService.saveCollectionCard(removed.card, { debounceMs: 400 });
+        }
+      );
+    } else {
+      showToast('Removed from binder');
+    }
   };
 
   // Top-level tab change handler:
@@ -1430,48 +1502,54 @@ export default function App() {
       <main className="flex-1 max-w-[2560px] w-full mx-auto px-2 sm:px-3 lg:px-4 2xl:px-6 py-4 sm:py-6 overflow-x-hidden">
         {/* Dedicated Login Tab */}
         {activeTab === 'login' && (
-          <LoginPage
-            onLoginSuccess={handleAuthSuccess}
-            onNavigateHome={() => setActiveTab('decks')}
-            reason={authModalReason}
-          />
+          <Suspense fallback={<ViewLoadingFallback label="Loading sign in…" />}>
+            <LoginPage
+              onLoginSuccess={handleAuthSuccess}
+              onNavigateHome={() => setActiveTab('decks')}
+              reason={authModalReason}
+            />
+          </Suspense>
         )}
 
         {/* Decks Tab */}
         <div className={activeTab === 'decks' ? 'block' : 'hidden'}>
           {activeDeck ? (
-            <DeckBuilder
-              isActive={activeTab === 'decks'}
-              deck={activeDeck}
-              onBack={() => {
-                if (window.history.length > 1 && (window.history.state?.deckId || new URLSearchParams(window.location.search).has('deck'))) {
-                  window.history.back();
-                } else {
-                  setActiveDeck(null);
-                }
-              }}
-              onUpdateDeck={handleUpdateDeck}
-              onSaveDeck={handleSaveDeck}
-              onDeleteDeck={handleDeleteDeck}
-              onOpenSearch={(category) => {
-                setSearchContext('deck');
-                if (category === 'partner') {
-                  setSearchTargetCategory('commander');
-                  setSearchPartnerMode(true);
-                } else {
-                  if (category) setSearchTargetCategory(category);
-                  setSearchPartnerMode(false);
-                }
-                setActiveTab('search');
-              }}
-              onSelectCard={(c, ctx) => {
-                setSearchContext(ctx || 'deck');
-                setInspectedCard(c);
-              }}
-              onCreateNewDeck={handleCreateNewDeckFromExisting}
-              onImportAsNewDeck={handleImportAsNewDeck}
-              onBatchImportCompleted={handleBatchImportCompleted}
-            />
+            <Suspense fallback={<ViewLoadingFallback label="Loading deck builder…" />}>
+              <DeckBuilder
+                isActive={activeTab === 'decks'}
+                deck={activeDeck}
+                onBack={() => {
+                  if (window.history.length > 1 && (window.history.state?.deckId || new URLSearchParams(window.location.search).has('deck'))) {
+                    window.history.back();
+                  } else {
+                    setActiveDeck(null);
+                  }
+                }}
+                onUpdateDeck={handleUpdateDeck}
+                onSaveDeck={handleSaveDeck}
+                onDeleteDeck={handleDeleteDeck}
+                onOpenSearch={(category) => {
+                  setSearchContext('deck');
+                  if (category === 'partner') {
+                    setSearchTargetCategory('commander');
+                    setSearchPartnerMode(true);
+                  } else {
+                    if (category) setSearchTargetCategory(category);
+                    setSearchPartnerMode(false);
+                  }
+                  setActiveTab('search');
+                }}
+                onSelectCard={(c, ctx) => {
+                  setSearchContext(ctx || 'deck');
+                  setInspectedCard(c);
+                }}
+                onCreateNewDeck={handleCreateNewDeckFromExisting}
+                onImportAsNewDeck={handleImportAsNewDeck}
+                onBatchImportCompleted={handleBatchImportCompleted}
+                onToggleArchiveDeck={handleToggleArchiveDeck}
+                onShowToast={showToast}
+              />
+            </Suspense>
           ) : (
             <DeckList
               isActive={activeTab === 'decks'}
@@ -1483,6 +1561,7 @@ export default function App() {
               onCreateDeck={handleCreateDeck}
               onDuplicateDeck={handleDuplicateDeck}
               onDeleteDeck={handleDeleteDeck}
+              onToggleArchiveDeck={handleToggleArchiveDeck}
               onSaveDeck={handleSaveDeck}
               onImportDeck={handleImportAsNewDeck}
               onImportOverwriteDeck={handleImportOverwriteDeck}
@@ -1494,34 +1573,36 @@ export default function App() {
         {/* Collection Tab */}
         {activeTab === 'collection' && (
           activeBinder ? (
-            <CollectionManager
-              collection={collectionCards}
-              binders={binders}
-              activeBinder={activeBinder}
-              onBackToBinders={() => {
-                scrollToTop();
-                setActiveBinder(null);
-                setActiveTab('collection');
-              }}
-              onSelectBinder={(b) => {
-                scrollToTop();
-                setActiveBinder(b);
-              }}
-              onCreateBinder={handleCreateBinder}
-              onRenameBinder={handleRenameBinder}
-              onDeleteBinder={handleDeleteBinder}
-              activeDeck={activeDeck}
-              onUpdateCollectionCard={handleUpdateCollectionCard}
-              onToggleCardFoil={handleToggleCardFoil}
-              onDeleteCollectionCard={handleDeleteCollectionCard}
-              onAddCardToDeck={handleAddCollectionItemToDeck}
-              onOpenSearch={() => {
-                setSearchContext('binder');
-                setActiveTab('search');
-              }}
-              onSelectCard={(c) => setInspectedCard(c)}
-              onOpenScanner={() => setIsScannerOpen(true)}
-            />
+            <Suspense fallback={<ViewLoadingFallback label="Loading binder…" />}>
+              <CollectionManager
+                collection={collectionCards}
+                binders={binders}
+                activeBinder={activeBinder}
+                onBackToBinders={() => {
+                  scrollToTop();
+                  setActiveBinder(null);
+                  setActiveTab('collection');
+                }}
+                onSelectBinder={(b) => {
+                  scrollToTop();
+                  setActiveBinder(b);
+                }}
+                onCreateBinder={handleCreateBinder}
+                onRenameBinder={handleRenameBinder}
+                onDeleteBinder={handleDeleteBinder}
+                activeDeck={activeDeck}
+                onUpdateCollectionCard={handleUpdateCollectionCard}
+                onToggleCardFoil={handleToggleCardFoil}
+                onDeleteCollectionCard={handleDeleteCollectionCard}
+                onAddCardToDeck={handleAddCollectionItemToDeck}
+                onOpenSearch={() => {
+                  setSearchContext('binder');
+                  setActiveTab('search');
+                }}
+                onSelectCard={(c) => setInspectedCard(c)}
+                onOpenScanner={() => setIsScannerOpen(true)}
+              />
+            </Suspense>
           ) : (
             <BinderList 
               binders={binders}
@@ -1538,85 +1619,101 @@ export default function App() {
         )}
 
         {/* Card Search Database Tab */}
-        <div className={activeTab === 'search' ? 'block' : 'hidden'}>
-          <CardSearchView
-            isActive={activeTab === 'search'}
-            initialTargetCategory={searchTargetCategory}
-            initialPartnerMode={searchPartnerMode}
-            onResetPartnerSearchRequest={() => setSearchPartnerMode(false)}
-            searchContext={searchContext}
-            onSetSearchContext={(ctx) => setSearchContext(ctx)}
-            activeDeck={activeDeck}
-            onUpdateDeck={handleUpdateDeck}
-            activeBinder={activeBinder}
-            binders={binders}
-            onSelectBinder={(b) => setActiveBinder(b)}
-            onCreateBinder={handleCreateBinder}
-            onSelectCard={(c) => setInspectedCard(c)}
-            onQuickAddToDeck={(card, category, isFoil) => {
-              const effectiveFoil = isFoil !== undefined
-                ? isFoil
-                : (!cardCanBeNonfoil(card) && cardCanBeFoil(card));
-              handleAddCardToDeck(card, category, 1, effectiveFoil, true);
-            }}
-            onQuickRemoveFromDeck={(card, category) => handleQuickRemoveFromDeck(card, category)}
-            onQuickAddToCollection={(card, isFoil) => handleAddCardToCollection(card, 1, isFoil || false, 'NM', undefined, undefined, true)}
-            onQuickRemoveFromCollection={(card, isFoil) => handleDeleteCardFromBinder(card, isFoil || false, 1, undefined, true)}
-            onReturnToDeck={() => setActiveTab('decks')}
-            onReturnToBinder={() => setActiveTab('collection')}
-          />
-        </div>
+        {hasVisitedSearch && (
+          <div className={activeTab === 'search' ? 'block' : 'hidden'}>
+            <Suspense fallback={<ViewLoadingFallback label="Loading card search…" />}>
+              <CardSearchView
+                isActive={activeTab === 'search'}
+                initialTargetCategory={searchTargetCategory}
+                initialPartnerMode={searchPartnerMode}
+                onResetPartnerSearchRequest={() => setSearchPartnerMode(false)}
+                searchContext={searchContext}
+                onSetSearchContext={(ctx) => setSearchContext(ctx)}
+                activeDeck={activeDeck}
+                onUpdateDeck={handleUpdateDeck}
+                activeBinder={activeBinder}
+                binders={binders}
+                onSelectBinder={(b) => setActiveBinder(b)}
+                onCreateBinder={handleCreateBinder}
+                onSelectCard={(c) => setInspectedCard(c)}
+                onQuickAddToDeck={(card, category, isFoil) => {
+                  const effectiveFoil = isFoil !== undefined
+                    ? isFoil
+                    : (!cardCanBeNonfoil(card) && cardCanBeFoil(card));
+                  handleAddCardToDeck(card, category, 1, effectiveFoil, true);
+                }}
+                onQuickRemoveFromDeck={(card, category) => handleQuickRemoveFromDeck(card, category)}
+                onQuickAddToCollection={(card, isFoil) => handleAddCardToCollection(card, 1, isFoil || false, 'NM', undefined, undefined, true)}
+                onQuickRemoveFromCollection={(card, isFoil) => handleDeleteCardFromBinder(card, isFoil || false, 1, undefined, true)}
+                onReturnToDeck={() => setActiveTab('decks')}
+                onReturnToBinder={() => setActiveTab('collection')}
+              />
+            </Suspense>
+          </div>
+        )}
       </main>
 
       {/* Mobile Card Scanner Modal */}
-      <CardScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        isPaused={Boolean(inspectedCard || authModalOpen)}
-        binders={binders}
-        activeBinder={activeBinder}
-        onAddCardToBinder={async (card, qty, isFoil, targetBinderId) => {
-          await handleAddCardToCollection(card, qty, isFoil, 'NM', undefined, targetBinderId);
-        }}
-        onUpdateCardInBinder={handleUpdateCardInBinder}
-        onDeleteCardFromBinder={handleDeleteCardFromBinder}
-      />
+      {isScannerOpen && (
+        <Suspense fallback={null}>
+          <CardScannerModal
+            isOpen={isScannerOpen}
+            onClose={() => setIsScannerOpen(false)}
+            isPaused={Boolean(inspectedCard || authModalOpen)}
+            binders={binders}
+            activeBinder={activeBinder}
+            onAddCardToBinder={async (card, qty, isFoil, targetBinderId) => {
+              await handleAddCardToCollection(card, qty, isFoil, 'NM', undefined, targetBinderId);
+            }}
+            onUpdateCardInBinder={handleUpdateCardInBinder}
+            onDeleteCardFromBinder={handleDeleteCardFromBinder}
+          />
+        </Suspense>
+      )}
 
       {/* Card Detail Modal */}
-      <CardDetailModal
-        card={inspectedCard}
-        isOpen={Boolean(inspectedCard)}
-        onClose={() => setInspectedCard(null)}
-        searchContext={searchContext}
-        activeDeck={activeDeck}
-        binders={binders}
-        activeBinder={activeBinder}
-        onSelectBinder={(b) => setActiveBinder(b)}
-        onAddCardToDeck={(card, category, qty, foil) => {
-          handleAddCardToDeck(card, category, qty, foil);
-        }}
-        onAddCardToCollection={(card, qty, foil, cond, price) => {
-          handleAddCardToCollection(card, qty, foil, cond, price);
-        }}
-        onUpdateCardPrinting={(targetCard, newPrinting) => {
-          handleUpdateCardPrinting(targetCard, newPrinting);
-        }}
-        onToggleCardFoil={handleToggleCardFoil}
-        onDeleteCollectionCard={handleDeleteCollectionCard}
-      />
+      {inspectedCard && (
+        <Suspense fallback={null}>
+          <CardDetailModal
+            card={inspectedCard}
+            isOpen={Boolean(inspectedCard)}
+            onClose={() => setInspectedCard(null)}
+            searchContext={searchContext}
+            activeDeck={activeDeck}
+            binders={binders}
+            activeBinder={activeBinder}
+            onSelectBinder={(b) => setActiveBinder(b)}
+            onAddCardToDeck={(card, category, qty, foil) => {
+              handleAddCardToDeck(card, category, qty, foil);
+            }}
+            onAddCardToCollection={(card, qty, foil, cond, price) => {
+              handleAddCardToCollection(card, qty, foil, cond, price);
+            }}
+            onUpdateCardPrinting={(targetCard, newPrinting) => {
+              handleUpdateCardPrinting(targetCard, newPrinting);
+            }}
+            onToggleCardFoil={handleToggleCardFoil}
+            onDeleteCollectionCard={handleDeleteCollectionCard}
+          />
+        </Suspense>
+      )}
 
       {/* Auth Modal (Sign In / Register / Change Password) */}
-      <AuthModal
-        isOpen={authModalOpen}
-        initialMode={authModalMode}
-        reason={authModalReason}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setPendingAction(null);
-          setAuthModalReason(undefined);
-        }}
-        onSuccess={handleAuthSuccess}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={authModalOpen}
+            initialMode={authModalMode}
+            reason={authModalReason}
+            onClose={() => {
+              setAuthModalOpen(false);
+              setPendingAction(null);
+              setAuthModalReason(undefined);
+            }}
+            onSuccess={handleAuthSuccess}
+          />
+        </Suspense>
+      )}
 
       {/* Global Interactive Notification Toast */}
       {globalToast && (

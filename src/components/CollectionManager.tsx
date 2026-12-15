@@ -1,7 +1,7 @@
 import { useImageHoverPreview, ImageHoverPopup } from './ImageHoverPopup';
 import { useCardDualClickPeek, DualClickCardModal } from './DualClickCardPopup';
 import { ConfirmModal } from "./ConfirmModal";
-import React, { useState, useEffect, useMemo, useRef, useDeferredValue, useTransition, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue, useTransition, useCallback, Suspense, lazy } from 'react';
 import { 
   Bookmark, 
   Search, 
@@ -45,93 +45,34 @@ import {
 import { CollectionCard, Deck, CardCondition, ScryfallCard, Binder } from '../types/mtg';
 import { getCardNames, getCanonicalCardName } from '../utils/cardNameUtils';
 import { DeckService } from '../services/deckService';
-import { getKnownMedianPrice, toHighResImageUrl, handleCardImageError, getCardFromLocalCache, cardByIdCache, localCardCache } from '../services/api';
+import { handleCardImageError, getCardFromLocalCache } from '../services/api';
 import { scrollToTop } from '../utils/scrollUtils';
 import { getCardColorCategoryRank, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
 import { combineCollectionCards } from '../utils/cardUtils';
-import { BinderImportModal } from './BinderImportModal';
-import { BinderChecklist } from './BinderChecklist';
 import { ScrollToTopButton } from './ScrollToTopButton';
+import { BinderSyncIndicator } from './BinderSyncIndicator';
+import { BinderCardTile } from './BinderCardTile';
+import {
+  getCardMarketPrice,
+  cardToScryfallCard,
+  getCardDisplayImageUrl,
+  getCardLargeImageUrl,
+} from '../utils/collectionCardUtils';
 
-export function getCardMarketPrice(card: CollectionCard): { price: number; isMedian: boolean } {
-  if (card.currentPriceUsd && card.currentPriceUsd > 0) {
-    return {
-      price: card.currentPriceUsd,
-      isMedian: Boolean(card.isPriceEstimated || card.medianPriceUsd),
-    };
-  }
-  if (card.medianPriceUsd && card.medianPriceUsd > 0) {
-    return { price: card.medianPriceUsd, isMedian: true };
-  }
-  const known = getKnownMedianPrice(card.name);
-  if (known && known > 0) {
-    return { price: known, isMedian: true };
-  }
-  return { price: 0, isMedian: false };
-}
+export {
+  getCardMarketPrice,
+  cardToScryfallCard,
+  getCardDisplayImageUrl,
+  getCardLargeImageUrl,
+};
 
-export function cardToScryfallCard(card: CollectionCard): ScryfallCard {
-  const effectiveColors = getCardEffectiveColors(card as any);
-  const cardId = card.scryfallId || card.id;
-  const cached = (cardId ? (cardByIdCache.get(cardId.toLowerCase()) || localCardCache.get(cardId.toLowerCase())) : null) ||
-    getCardFromLocalCache(card.name);
-
-  const finishes = card.finishes || cached?.finishes;
-  const foil = card.foil !== undefined ? card.foil : cached?.foil;
-  const nonfoil = card.nonfoil !== undefined ? card.nonfoil : cached?.nonfoil;
-  const frame_effects = card.frame_effects || cached?.frame_effects;
-  const promo_types = card.promo_types || cached?.promo_types;
-
-  const rawImg = card.imageUrl || getCardDisplayImageUrl(card);
-  const largeImg = getCardLargeImageUrl(card) || rawImg;
-
-  return {
-    id: card.scryfallId,
-    name: card.name,
-    printed_name: card.printed_name || card.printedName,
-    flavor_name: card.flavor_name || card.flavorName,
-    set: card.set,
-    collector_number: card.collectorNumber || (card as any).collector_number,
-    collectorNumber: card.collectorNumber || (card as any).collector_number,
-    cmc: card.cmc ?? cached?.cmc,
-    mana_cost: card.mana_cost || (card as any).manaCost || cached?.mana_cost,
-    type_line: card.type_line || (card as any).typeLine || cached?.type_line,
-    oracle_text: card.oracle_text || (card as any).oracleText || cached?.oracle_text,
-    rarity: card.rarity,
-    colors: effectiveColors,
-    color_identity: (Array.isArray(card.color_identity) && card.color_identity.length > 0) ? card.color_identity : effectiveColors,
-    legalities: cached?.legalities || {},
-    prices: cached?.prices || { usd: card.currentPriceUsd?.toString() },
-    image_uris: {
-      small: rawImg,
-      normal: rawImg,
-      large: largeImg,
-      art_crop: rawImg,
-    },
-    imageUrl: rawImg,
-    scryfallId: card.scryfallId,
-    set_name: card.setName || (card as any).set_name,
-    setName: card.setName || (card as any).set_name,
-    isFoil: card.isFoil,
-    foil,
-    nonfoil,
-    finishes,
-    frame_effects,
-    promo_types,
-    collectionCardId: card.id,
-    quantity: card.quantity,
-    binderId: card.binderId,
-  } as any;
-}
-
-export function getCardDisplayImageUrl(card: CollectionCard): string {
-  return toHighResImageUrl(card.imageUrl, card.scryfallId);
-}
-
-export function getCardLargeImageUrl(card: CollectionCard): string {
-  return toHighResImageUrl(card.imageUrl, card.scryfallId);
-}
+const BinderImportModal = lazy(() =>
+  import('./BinderImportModal').then((m) => ({ default: m.BinderImportModal }))
+);
+const BinderChecklist = lazy(() =>
+  import('./BinderChecklist').then((m) => ({ default: m.BinderChecklist }))
+);
 
 interface CollectionManagerProps {
   collection: CollectionCard[];
@@ -263,14 +204,17 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     convertQuantity: number;
   } | null>(null);
 
-  const executeToggleFoil = async (
+  const collectionRef = useRef(collection);
+  collectionRef.current = collection;
+
+  const executeToggleFoil = useCallback(async (
     cardId: string,
     options?: { countToConvert?: number; targetFoil?: boolean }
   ) => {
     if (onToggleCardFoil) {
       await onToggleCardFoil(cardId, options);
     } else {
-      const target = collection.find((c) => c.id === cardId);
+      const target = collectionRef.current.find((c) => c.id === cardId);
       if (target) {
         onUpdateCollectionCard({
           ...target,
@@ -278,9 +222,9 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         });
       }
     }
-  };
+  }, [onToggleCardFoil, onUpdateCollectionCard]);
 
-  const handleFoilClick = (card: CollectionCard) => {
+  const handleFoilClick = useCallback((card: CollectionCard) => {
     const targetFoil = !card.isFoil;
     if (targetFoil && !cardCanBeFoil(card as any)) {
       return;
@@ -297,7 +241,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     } else {
       executeToggleFoil(card.id, { countToConvert: 1, targetFoil });
     }
-  };
+  }, [executeToggleFoil]);
 
   // Filter by selected binder if specified and combine same version & finish cards into one entry (memoized)
   const binderFilteredCollection = useMemo(() => {
@@ -966,11 +910,12 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
-            <span className="text-xs text-slate-500 shrink-0">
+            <span className="text-xs text-slate-500 shrink-0 tabular-nums">
               {selectedBinderFilter !== 'all'
                 ? `(${binderFilteredCollection.length} cards)`
                 : `(${binders.length} ${binders.length === 1 ? 'binder' : 'binders'})`}
             </span>
+            <BinderSyncIndicator className="ml-1 shrink-0" />
           </div>
 
           <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
@@ -1309,8 +1254,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         })}
       </div>
 
-      {/* Search and Filters Bar */}
-      <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-hidden">
+      {/* Search and Filters Bar (Sticky on desktop for fast filtering in large binders) */}
+      <div className="md:sticky md:top-16 z-20 bg-slate-900/95 backdrop-blur-md border border-slate-800 p-3.5 sm:p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {/* Search box */}
           <div className="relative flex-1 min-w-0">
@@ -1319,9 +1264,28 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchQuery) {
+                    setSearchQuery('');
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                }
+              }}
               placeholder="Search your collection binder by card name, set, or notes..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 transition-colors cursor-pointer"
+                aria-label="Clear binder search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto shrink-0">
@@ -1477,22 +1441,28 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
       {/* Cards Display */}
       {viewMode === 'checklist' ? (
-        <BinderChecklist
-          cards={collection}
-          binders={binders}
-          selectedBinderId={selectedBinderFilter}
-          onSelectBinderId={(bId) => {
-            setSelectedBinderFilter(bId);
-            if (onSelectBinder && bId !== 'all') {
-              const bObj = binders.find((b) => b.id === bId);
-              if (bObj) onSelectBinder(bObj);
-            }
-          }}
-          onUpdateCollectionCard={onUpdateCollectionCard}
-          onAddCardToDeck={onAddCardToDeck}
-          onSelectCard={(c) => onSelectCard(cardToScryfallCard(c))}
-          activeDeck={activeDeck}
-        />
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-xs text-slate-400">Loading binder checklist…</div>
+          }
+        >
+          <BinderChecklist
+            cards={collection}
+            binders={binders}
+            selectedBinderId={selectedBinderFilter}
+            onSelectBinderId={(bId) => {
+              setSelectedBinderFilter(bId);
+              if (onSelectBinder && bId !== 'all') {
+                const bObj = binders.find((b) => b.id === bId);
+                if (bObj) onSelectBinder(bObj);
+              }
+            }}
+            onUpdateCollectionCard={onUpdateCollectionCard}
+            onAddCardToDeck={onAddCardToDeck}
+            onSelectCard={(c) => onSelectCard(cardToScryfallCard(c))}
+            activeDeck={activeDeck}
+          />
+        </Suspense>
       ) : filteredCards.length > 0 ? (
         viewMode === 'category-grid' ? (
           /* Category Grid View - Show each category available in a grid layout */
@@ -1776,262 +1746,21 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
             /* Grid View */
             <div className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-5 gap-4 sm:gap-5">
-                {visibleCards.map((card) => {
-                  const priceInfo = getCardMarketPrice(card);
-                  const unitPrice = priceInfo.price;
-                  const lineTotal = unitPrice * card.quantity;
-                  const acqPrice = card.acquiredPrice || unitPrice;
-                  const gain = (unitPrice - acqPrice) * card.quantity;
-
-                  return (
-                    <div
-                      key={card.id}
-                      className="group relative bg-slate-900 border border-slate-800 hover:border-emerald-500/60 rounded-xl overflow-hidden shadow-lg transition-all duration-200 flex flex-col justify-between"
-                    >
-                      {/* Card Visual */}
-                      <div
-                        onClick={() => {
-                          if (wasChordTriggeredRecently()) return;
-                          onImageClearPreview();
-                          onSelectCard(cardToScryfallCard(card));
-                        }}
-                        {...getCardChordProps({
-                          name: card.name,
-                          imageUrl: getCardLargeImageUrl(card),
-                          backImageUrl: card.backImageUrl,
-                          scryfallId: card.scryfallId,
-                          price: unitPrice,
-                        })}
-                        className="cursor-pointer relative aspect-[5/7] bg-slate-950 overflow-hidden"
-                        title="Click to inspect, or Right+Left click together to pop up larger image"
-                      >
-                        <img
-                          src={getCardDisplayImageUrl(card)}
-                          alt={card.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            if (card) {
-                              handleCardImageError(e, card);
-                            }
-                          }}
-                        />
-
-                        {(() => {
-                          const canFoil = cardCanBeFoil(card as any);
-                          const canNonfoil = cardCanBeNonfoil(card as any);
-                          const isLocked = (!canFoil && !card.isFoil) || (!canNonfoil && card.isFoil);
-
-                          if (card.isFoil) {
-                            return (
-                              <button
-                                type="button"
-                                disabled={isLocked}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!isLocked) handleFoilClick(card);
-                                }}
-                                title={!canNonfoil ? "This version is only available in foil/etched" : "Click to change to Non-foil"}
-                                className={`absolute top-1.5 right-1.5 bg-fuchsia-950/90 border border-amber-600/80 rounded-md px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-300 flex items-center gap-0.5 shadow-md transition-all z-10 ${
-                                  isLocked ? "opacity-75 cursor-default" : "hover:bg-fuchsia-900 hover:border-amber-400 hover:text-white cursor-pointer active:scale-95"
-                                }`}
-                              >
-                                <Sparkles className="w-2.5 h-2.5 text-amber-300" /> Foil
-                              </button>
-                            );
-                          } else if (canFoil) {
-                            return (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleFoilClick(card);
-                                }}
-                                title="Click to change to Foil"
-                                className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 bg-slate-900/90 hover:bg-violet-950/90 border border-slate-700 hover:border-violet-500/80 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:text-violet-200 flex items-center gap-1 shadow-md transition-all cursor-pointer active:scale-95 z-10"
-                              >
-                                <Sparkles className="w-2.5 h-2.5 text-violet-400" /> + Foil
-                              </button>
-                            );
-                          }
-                          return null;
-                        })()}
-
-                        <div className="absolute bottom-1.5 left-1.5 bg-slate-950/90 backdrop-blur-xs border border-slate-800 rounded-md px-1.5 py-0.5 text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-                          <span>${(Number(lineTotal) || 0).toFixed(2)}</span>
-                          {priceInfo.isMedian && (
-                            <span className="text-[9px] font-normal text-amber-300" title="Median price used">(med)</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Body & Controls */}
-                      <div className="p-2.5 space-y-2">
-                        <div>
-                          {(() => {
-                            const names = getCardNames(card);
-                            return (
-                              <div>
-                                <h4
-                                  onClick={() => onSelectCard(cardToScryfallCard(card))}
-                                  className="text-xs font-semibold text-slate-200 break-words leading-tight hover:text-emerald-400 cursor-pointer"
-                                  title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : names.actualName}
-                                >
-                                  {names.actualName}
-                                </h4>
-                                {names.hasAlternateName && names.subtitle && (
-                                  <div
-                                    className="text-[10px] text-slate-400 italic truncate"
-                                    title={`Official Oracle name: ${names.oracleName}`}
-                                  >
-                                    {names.subtitle}
-                                  </div>
-                                )}
-                                {(() => {
-                                  const setCode = (card.set || (card as any).set_code || (card as any).setCode || '').toUpperCase();
-                                  const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';
-                                  const versionText = setCode ? (collNum ? `${setCode} #${collNum}` : setCode) : (collNum ? `#${collNum}` : '');
-                                  return versionText ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onSelectCard(cardToScryfallCard(card));
-                                      }}
-                                      className="uppercase font-mono italic text-[10px] text-slate-400 hover:text-violet-300 hover:underline cursor-pointer block text-left mt-0.5"
-                                      title="Click to change edition or view all printings"
-                                    >
-                                      {versionText}
-                                    </button>
-                                  ) : null;
-                                })()}
-                              </div>
-                            );
-                          })()}
-                          {gain !== 0 && (
-                            <div className="flex items-center justify-end text-[10px] text-slate-400 mt-0.5">
-                              <span className={`font-semibold ${gain > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                {gain > 0 ? '+' : ''}${(Number(gain) || 0).toFixed(2)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Stepper & Actions */}
-                        <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                          <div className="flex items-center bg-slate-950 border border-slate-800 rounded-md overflow-hidden text-xs">
-                            <button
-                              onClick={() => {
-                                if (card.quantity > 1) {
-                                  onUpdateCollectionCard({ ...card, quantity: card.quantity - 1 });
-                                } else {
-                                  onDeleteCollectionCard(card.id);
-                                }
-                              }}
-                              className="px-1 py-0.5 hover:bg-slate-800 text-slate-400 cursor-pointer"
-                            >
-                              <Minus className="w-2.5 h-2.5" />
-                            </button>
-                            <span className="w-5 text-center font-bold text-slate-200 text-[11px]">
-                              {card.quantity}
-                            </span>
-                            <button
-                              onClick={() => onUpdateCollectionCard({ ...card, quantity: card.quantity + 1 })}
-                              className="px-1 py-0.5 hover:bg-slate-800 text-slate-400 cursor-pointer"
-                            >
-                              <Plus className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-
-                          <div className="flex items-center gap-1">
-                            {(() => {
-                              const canFoil = cardCanBeFoil(card as any);
-                              const canNonfoil = cardCanBeNonfoil(card as any);
-                              const isLocked = (!canFoil && !card.isFoil) || (!canNonfoil && card.isFoil);
-                              const btnTitle = !canFoil
-                                ? "This version is not available in foil"
-                                : !canNonfoil
-                                  ? "This version is only available in foil/etched"
-                                  : card.isFoil
-                                    ? "Click to change to Non-foil"
-                                    : "Click to change to Foil";
-
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={isLocked}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (!isLocked) handleFoilClick(card);
-                                  }}
-                                  title={btnTitle}
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition-all border ${
-                                    isLocked
-                                      ? "opacity-60 cursor-not-allowed " + (card.isFoil ? "bg-fuchsia-950/80 border-amber-600/60 text-fuchsia-300" : "bg-slate-900 border-slate-800 text-slate-500")
-                                      : card.isFoil
-                                        ? "bg-fuchsia-950/80 hover:bg-fuchsia-900 border-amber-600/60 text-fuchsia-300 hover:text-white shadow-xs cursor-pointer active:scale-95"
-                                        : "bg-slate-900 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer active:scale-95"
-                                  }`}
-                                >
-                                  {card.isFoil ? (
-                                    <>
-                                      <Sparkles className="w-2.5 h-2.5 text-amber-300" />
-                                      <span>Foil</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                                      <span>Reg</span>
-                                    </>
-                                  )}
-                                </button>
-                              );
-                            })()}
-
-                            {activeDeck && (
-                              <button
-                                onClick={() => onAddCardToDeck(card)}
-                                className="p-1 rounded bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-md shadow-indigo-500/25 border-0 text-slate-300 transition-colors cursor-pointer"
-                                title={`Add 1 to deck "${activeDeck.name}"`}
-                              >
-                                <Layers className="w-3 h-3" />
-                              </button>
-                            )}
-                            <button
-                              onClick={() => onDeleteCollectionCard(card.id)}
-                              className="p-1 rounded text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
-                              title="Remove from binder"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Card Version & Collector Number at bottom of pane */}
-                        {(() => {
-                          const setCode = (card.set || (card as any).set_code || (card as any).setCode || '').toUpperCase();
-                          const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';
-                          const versionText = setCode ? (collNum ? `${setCode} #${collNum}` : setCode) : (collNum ? `#${collNum}` : '');
-                          if (!versionText && !card.rarity) return null;
-                          return (
-                            <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono italic pt-1 border-t border-slate-800/40 mt-1 select-none">
-                              <span title={`${card.setName || card.set_name || setCode} ${collNum ? `#${collNum}` : ''}`.trim()}>
-                                {versionText}
-                              </span>
-                              {card.rarity && (
-                                <span className="capitalize text-[9px] text-slate-500/70 not-italic font-sans">
-                                  {card.rarity}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  );
-                })}
+                {visibleCards.map((card) => (
+                  <BinderCardTile
+                    key={card.id}
+                    card={card}
+                    activeDeckName={activeDeck?.name || null}
+                    wasChordTriggeredRecently={wasChordTriggeredRecently}
+                    getCardChordProps={getCardChordProps}
+                    onImageClearPreview={onImageClearPreview}
+                    onSelectCard={onSelectCard}
+                    onUpdateCollectionCard={onUpdateCollectionCard}
+                    onDeleteCollectionCard={onDeleteCollectionCard}
+                    onAddCardToDeck={onAddCardToDeck}
+                    onFoilClick={handleFoilClick}
+                  />
+                ))}
               </div>
 
               {visibleCards.length < displayedCards.length && (
@@ -2339,16 +2068,20 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       <ImageHoverPopup preview={hoverPreview} />
       <DualClickCardModal card={peekCard} onClose={() => setPeekCard(null)} />
 
-      <BinderImportModal
-        isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
-        existingBinders={binders}
-        onImportComplete={(importedBinder) => {
-          if (onSelectBinder) {
-            onSelectBinder(importedBinder);
-          }
-        }}
-      />
+      {showImportModal && (
+        <Suspense fallback={null}>
+          <BinderImportModal
+            isOpen={showImportModal}
+            onClose={() => setShowImportModal(false)}
+            existingBinders={binders}
+            onImportComplete={(importedBinder) => {
+              if (onSelectBinder) {
+                onSelectBinder(importedBinder);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Multi-quantity Foil / Non-foil Conversion Modal */}
       {foilModalData && (

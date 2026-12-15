@@ -2,7 +2,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useImageHoverPreview, ImageHoverPopup } from './ImageHoverPopup';
 import { useCardDualClickPeek, DualClickCardModal } from './DualClickCardPopup';
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import { 
   GitCompare,
   Save,
@@ -49,7 +49,9 @@ import {
   ExternalLink,
   Camera,
   Printer,
-  Scroll
+  Scroll,
+  Archive,
+  ArchiveRestore
 } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 import { getCardNames, getAllCardMatchNames, getCanonicalCardName, isConspiracyCardName, getKnownCardType, normalizeCardQuotes } from '../utils/cardNameUtils';
@@ -90,19 +92,21 @@ import {
 } from '../services/deckService';
 import { ManaCostBadge } from './ManaCostBadge';
 import { ManaCurveChart } from './ManaCurveChart';
-import { DeckStatsModal } from './DeckStatsModal';
-import { CommanderRecommendationsModal } from './CommanderRecommendationsModal';
-import { BinderChecklistModal } from './BinderChecklistModal';
-import { BinderChecklist } from './BinderChecklist';
-import { SampleHandSimulator } from './SampleHandSimulator';
-import { DeckExportModal } from './DeckExportModal';
-import { DeckCompareModal } from './DeckCompareModal';
-import { GameSummaryModal } from './GameSummaryModal';
 import { resolveMtgNexusEditUrl, generateExportContent } from '../utils/deckExport';
-import { handleCardImageError, getCardImageUrl, getCardFromLocalCache } from '../services/api';
+import { handleCardImageError, getCardImageUrl, getCardBackImageUrl, getCardFromLocalCache } from '../services/api';
 import { printChecklist, ChecklistPrintItem, ChecklistPrintDeckUsage, abbreviateDeckName } from '../utils/checklistPrint';
 import { ChecklistPrintButtonGroup, getSavedPrintColumns } from './ChecklistPrintButtonGroup';
-import { cardToScryfallCard } from './CollectionManager';
+import { cardToScryfallCard } from '../utils/collectionCardUtils';
+import { CardFlipOverlayButton } from './CardFlipOverlayButton';
+
+const BinderChecklist = lazy(() => import('./BinderChecklist').then((m) => ({ default: m.BinderChecklist })));
+const DeckStatsModal = lazy(() => import('./DeckStatsModal').then((m) => ({ default: m.DeckStatsModal })));
+const CommanderRecommendationsModal = lazy(() => import('./CommanderRecommendationsModal').then((m) => ({ default: m.CommanderRecommendationsModal })));
+const BinderChecklistModal = lazy(() => import('./BinderChecklistModal').then((m) => ({ default: m.BinderChecklistModal })));
+const SampleHandSimulator = lazy(() => import('./SampleHandSimulator').then((m) => ({ default: m.SampleHandSimulator })));
+const DeckExportModal = lazy(() => import('./DeckExportModal').then((m) => ({ default: m.DeckExportModal })));
+const DeckCompareModal = lazy(() => import('./DeckCompareModal').then((m) => ({ default: m.DeckCompareModal })));
+const GameSummaryModal = lazy(() => import('./GameSummaryModal').then((m) => ({ default: m.GameSummaryModal })));
 
 // Helper to safely get numeric card unit price
 export const getCardUnitPrice = (card: DeckCard): number => {
@@ -123,6 +127,8 @@ interface DeckBuilderProps {
   onImportAsNewDeck?: (newDeck: Deck, shouldSaveCurrentDeck: boolean) => Promise<void>;
   onBatchImportCompleted?: (count: number) => void;
   onOpenScanner?: () => void;
+  onToggleArchiveDeck?: (deck: Deck, isArchived: boolean) => Promise<void> | void;
+  onShowToast?: (message: string, type?: 'success' | 'info', actionLabel?: string, onAction?: () => void) => void;
 }
 
 export const DeckBuilder: React.FC<DeckBuilderProps> = ({
@@ -138,6 +144,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   onImportAsNewDeck: onImportAsNewDeckProp,
   onBatchImportCompleted,
   onOpenScanner,
+  onToggleArchiveDeck,
+  onShowToast,
 }) => {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [title, setTitle] = useState(deck.name);
@@ -153,6 +161,19 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const [showStats, setShowStats] = useState(false);
   const [showFormatNoticeDetails, setShowFormatNoticeDetails] = useState(false);
   const [showGamechangersDetails, setShowGamechangersDetails] = useState(false);
+  const [flippedDeckCardIds, setFlippedDeckCardIds] = useState<Set<string>>(() => new Set());
+
+  const toggleDeckCardFlip = useCallback((cardId: string) => {
+    setFlippedDeckCardIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(cardId)) {
+        next.delete(cardId);
+      } else {
+        next.add(cardId);
+      }
+      return next;
+    });
+  }, []);
 
   // Close dropdown popups when scrolling so they do not overlap top layout or navbar
   useEffect(() => {
@@ -515,6 +536,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     }
 
     effectiveDecks.forEach((d) => {
+      // Archived decks remain accessible but do not count toward in-use collection totals
+      if (d.isArchived) return;
       (d.cards || []).forEach((c) => {
         const cat = (c.category || 'main').toLowerCase();
         // Maybeboard is not part of the active deck and does not claim collection copies
@@ -549,8 +572,10 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     return map;
   }, [allDecks, activeDeck]);
 
-  // Cards in the current deck where collection copies are exceeded across all decks
+  // Cards in the current deck where collection copies are exceeded across all active decks
   const overcommittedCards = useMemo(() => {
+    if (activeDeck.isArchived) return [];
+
     const list: {
       card: DeckCard;
       cleanName: string;
@@ -1435,6 +1460,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   const handleRemoveCard = (cardId: string) => {
+    const removedCard = deck.cards.find((c) => c.id === cardId);
+    const removedIndex = deck.cards.findIndex((c) => c.id === cardId);
     const filtered = deck.cards.filter((c) => c.id !== cardId);
     const updatedCmdrs = filtered.filter((c) => c.category === 'commander');
     const newCommanderName = updatedCmdrs.length > 1
@@ -1459,6 +1486,39 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     });
     setHasUnsavedChanges(true);
     DeckService.setDeckHasUnsavedChanges(deck.id, true);
+
+    if (removedCard && onShowToast) {
+      const targetDeckId = deck.id;
+      onShowToast(
+        `Removed ${removedCard.quantity > 1 ? `${removedCard.quantity}x ` : ''}"${removedCard.name}" from deck`,
+        'info',
+        'Undo',
+        () => {
+          const latestDeck = DeckService.getLocalDecks().find((d) => d.id === targetDeckId) || deck;
+          if (!latestDeck || latestDeck.cards.some((c) => c.id === removedCard.id)) return;
+          const restoredCards = [...latestDeck.cards];
+          const insertAt = Math.min(Math.max(0, removedIndex), restoredCards.length);
+          restoredCards.splice(insertAt, 0, removedCard);
+          const restoredCmdrs = restoredCards.filter((c) => c.category === 'commander');
+          onUpdateDeck({
+            ...latestDeck,
+            cards: restoredCards,
+            commanderName:
+              restoredCmdrs.length > 1
+                ? restoredCmdrs.map((c) => c.name).join(' // ')
+                : restoredCmdrs[0]?.name || latestDeck.commanderName,
+            commanderArtUrl: restoredCmdrs[0]?.imageUrl || latestDeck.commanderArtUrl,
+            commanderId: restoredCmdrs[0]?.scryfallId || latestDeck.commanderId,
+            commanderColorIdentity:
+              restoredCmdrs.length > 1
+                ? Array.from(new Set(restoredCmdrs.flatMap((c) => c.color_identity || [])))
+                : restoredCmdrs[0]?.color_identity || latestDeck.commanderColorIdentity,
+            coverCardUrl: restoredCmdrs[0]?.imageUrl || restoredCards[0]?.imageUrl || latestDeck.coverCardUrl,
+            updatedAt: Date.now(),
+          });
+        }
+      );
+    }
   };
 
   const handleAssignAsCommander = (cardId: string) => {
@@ -2079,6 +2139,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       art_crop: card.imageUrl,
     },
     imageUrl: card.imageUrl,
+    backImageUrl: getCardBackImageUrl(card) || card.backImageUrl,
+    layout: (card as any).layout,
+    card_faces: (card as any).card_faces,
     scryfallId: card.scryfallId,
     set_name: card.set_name || '',
     finishes: card.finishes,
@@ -2478,7 +2541,57 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   <FileText className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Game Summary</span>
                 </button>
+
+                {!isHistoricalView && onToggleArchiveDeck && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleArchiveDeck(deck, !deck.isArchived)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      deck.isArchived
+                        ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40'
+                        : 'bg-slate-800 hover:bg-amber-500/15 text-slate-300 hover:text-amber-200'
+                    }`}
+                    title={
+                      deck.isArchived
+                        ? 'Unarchive deck — restore to active decks and include in in-use card counts'
+                        : 'Archive deck — keep accessible without counting its cards as in use'
+                    }
+                  >
+                    {deck.isArchived ? (
+                      <>
+                        <ArchiveRestore className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Unarchive</span>
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Archive</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
+
+              {deck.isArchived && !isHistoricalView && (
+                <div className="flex items-center justify-between gap-3 flex-wrap px-3 py-2 rounded-xl bg-amber-950/35 border border-amber-500/30 text-xs text-amber-200/90">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Archive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      <strong className="text-amber-200">Archived Deck</strong> — still editable and accessible, excluded from in-use collection card counts.
+                    </span>
+                  </div>
+                  {onToggleArchiveDeck && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleArchiveDeck(deck, false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-semibold transition-colors cursor-pointer shrink-0"
+                    >
+                      <ArchiveRestore className="w-3 h-3" />
+                      <span>Unarchive</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -3336,15 +3449,21 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       {/* Checklist View Mode */}
       {viewMode === 'checklist' ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden p-3 sm:p-4">
-          <BinderChecklist
-            cards={collectionCards}
-            binders={binders}
-            selectedBinderId={activeDeck.binderId || 'all'}
-            onSelectBinderId={handleSelectBinderId}
-            onUpdateCollectionCard={handleUpdateCollectionCardFromModal}
-            onSelectCard={(c) => onSelectCard(cardToScryfallCard(c), 'binder')}
-            activeDeck={activeDeck}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-xs text-slate-400">Loading binder checklist…</div>
+            }
+          >
+            <BinderChecklist
+              cards={collectionCards}
+              binders={binders}
+              selectedBinderId={activeDeck.binderId || 'all'}
+              onSelectBinderId={handleSelectBinderId}
+              onUpdateCollectionCard={handleUpdateCollectionCardFromModal}
+              onSelectCard={(c) => onSelectCard(cardToScryfallCard(c), 'binder')}
+              activeDeck={activeDeck}
+            />
+          </Suspense>
         </div>
       ) : viewMode === 'category-grid' ? (
         <div className="space-y-4">
@@ -3600,54 +3719,59 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
       {/* Card Detail / Oracle Inspector */}
       {showHandSimulator && (
-        <SampleHandSimulator
-          deck={deck}
-          isOpen={showHandSimulator}
-          onClose={() => setShowHandSimulator(false)}
-          onSelectCard={onSelectCard}
-        />
+        <Suspense fallback={null}>
+          <SampleHandSimulator
+            deck={deck}
+            isOpen={showHandSimulator}
+            onClose={() => setShowHandSimulator(false)}
+            onSelectCard={onSelectCard}
+          />
+        </Suspense>
       )}
 
       {/* Export / Import Multi-format Modal */}
-      <DeckExportModal
-        initialTab={exportModalInitialTab}
-        deck={{
-          ...activeDeck,
-          name: isHistoricalView ? activeDeck.name : title,
-          description: isHistoricalView ? activeDeck.description : description,
-          format: activeDeck.format,
-          mtgNexusEditThreadUrl: nexusUrl || activeDeck.mtgNexusEditThreadUrl,
-        }}
-        isHistorical={isHistoricalView}
-        existingDecks={DeckService.getLocalDecks()}
-        isOpen={showExportModal}
-        onClose={() => {
-          setShowExportModal(false);
-        }}
-        onUpdateNexusUrl={(newUrl: string) => {
-          const trimmed = newUrl.trim() || undefined;
-          setNexusUrl(newUrl);
-          const updated: Deck = {
-            ...activeDeck,
-            mtgNexusEditThreadUrl: trimmed,
-          };
-          onUpdateDeck(updated);
-          setHasUnsavedChanges(true);
-          DeckService.setDeckHasUnsavedChanges(activeDeck.id, true);
-        }}
-        onImportAsNewDeck={handleImportAsNewDeck}
-        onImportAppendToDeck={handleAppendCardsToDeck}
-        onImportOverwriteDeck={handleOverwriteDeck}
-        onBatchImportCompleted={(count) => {
-          setShowExportModal(false);
-          if (onBatchImportCompleted) {
-            onBatchImportCompleted(count);
-          } else {
-            onBack();
-          }
-        }}
-        
-      />
+      {showExportModal && (
+        <Suspense fallback={null}>
+          <DeckExportModal
+            initialTab={exportModalInitialTab}
+            deck={{
+              ...activeDeck,
+              name: isHistoricalView ? activeDeck.name : title,
+              description: isHistoricalView ? activeDeck.description : description,
+              format: activeDeck.format,
+              mtgNexusEditThreadUrl: nexusUrl || activeDeck.mtgNexusEditThreadUrl,
+            }}
+            isHistorical={isHistoricalView}
+            existingDecks={DeckService.getLocalDecks()}
+            isOpen={showExportModal}
+            onClose={() => {
+              setShowExportModal(false);
+            }}
+            onUpdateNexusUrl={(newUrl: string) => {
+              const trimmed = newUrl.trim() || undefined;
+              setNexusUrl(newUrl);
+              const updated: Deck = {
+                ...activeDeck,
+                mtgNexusEditThreadUrl: trimmed,
+              };
+              onUpdateDeck(updated);
+              setHasUnsavedChanges(true);
+              DeckService.setDeckHasUnsavedChanges(activeDeck.id, true);
+            }}
+            onImportAsNewDeck={handleImportAsNewDeck}
+            onImportAppendToDeck={handleAppendCardsToDeck}
+            onImportOverwriteDeck={handleOverwriteDeck}
+            onBatchImportCompleted={(count) => {
+              setShowExportModal(false);
+              if (onBatchImportCompleted) {
+                onBatchImportCompleted(count);
+              } else {
+                onBack();
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Pending Unsaved Changes Modal */}
       {showPendingChangesModal && (
@@ -3894,64 +4018,78 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       )}
 
       {/* Deck Comparison Modal */}
-      <DeckCompareModal
-        isOpen={showCompareModal}
-        onClose={() => setShowCompareModal(false)}
-        deck={deck}
-        historyList={historyList}
-        initialBaseId={isHistoricalView ? selectedHistoryId : undefined}
-        onHistoryUpdated={setHistoryList}
-        onDeleteIteration={handleDeleteHistoricalIteration}
-        onAddCard={handleAddCardFromCompare}
-        onRemoveCard={handleRemoveCardFromCompare}
-      />
+      {showCompareModal && (
+        <Suspense fallback={null}>
+          <DeckCompareModal
+            isOpen={showCompareModal}
+            onClose={() => setShowCompareModal(false)}
+            deck={deck}
+            historyList={historyList}
+            initialBaseId={isHistoricalView ? selectedHistoryId : undefined}
+            onHistoryUpdated={setHistoryList}
+            onDeleteIteration={handleDeleteHistoricalIteration}
+            onAddCard={handleAddCardFromCompare}
+            onRemoveCard={handleRemoveCardFromCompare}
+          />
+        </Suspense>
+      )}
 
       {/* Game Summary Modal */}
       {showGameSummaryModal && (
-        <GameSummaryModal
-          isOpen={showGameSummaryModal}
-          onClose={() => setShowGameSummaryModal(false)}
-          deck={activeDeck}
-        />
+        <Suspense fallback={null}>
+          <GameSummaryModal
+            isOpen={showGameSummaryModal}
+            onClose={() => setShowGameSummaryModal(false)}
+            deck={activeDeck}
+          />
+        </Suspense>
       )}
 
       {/* Deck Stats & Mana Analysis Modal */}
       {showStatsModal && (
-        <DeckStatsModal
-          isOpen={showStatsModal}
-          onClose={() => setShowStatsModal(false)}
-          deck={activeDeck}
-          stats={stats}
-          scope={statsScope}
-          onScopeChange={setStatsScope}
-          selectedCmc={selectedCmcFilter}
-          onSelectCmc={setSelectedCmcFilter}
-          onApplyBasicBalance={handleApplyBasicBalance}
-        />
+        <Suspense fallback={null}>
+          <DeckStatsModal
+            isOpen={showStatsModal}
+            onClose={() => setShowStatsModal(false)}
+            deck={activeDeck}
+            stats={stats}
+            scope={statsScope}
+            onScopeChange={setStatsScope}
+            selectedCmc={selectedCmcFilter}
+            onSelectCmc={setSelectedCmcFilter}
+            onApplyBasicBalance={handleApplyBasicBalance}
+          />
+        </Suspense>
       )}
 
       {/* Commander Recommendations Modal */}
       {showRecommendationsModal && (
-        <CommanderRecommendationsModal
-          isOpen={showRecommendationsModal}
-          onClose={() => setShowRecommendationsModal(false)}
-          deck={activeDeck}
-          onAddCard={handleAddRecommendation}
-        />
+        <Suspense fallback={null}>
+          <CommanderRecommendationsModal
+            isOpen={showRecommendationsModal}
+            onClose={() => setShowRecommendationsModal(false)}
+            deck={activeDeck}
+            onAddCard={handleAddRecommendation}
+          />
+        </Suspense>
       )}
 
       {/* Binder Physical Checklist Modal */}
-      <BinderChecklistModal
-        isOpen={showBinderChecklistModal}
-        onClose={handleCloseBinderChecklistModal}
-        cards={collectionCards}
-        binders={binders}
-        selectedBinderId={activeDeck.binderId || 'all'}
-        onSelectBinderId={handleSelectBinderId}
-        onUpdateCollectionCard={handleUpdateCollectionCardFromModal}
-        onSelectCard={(c) => onSelectCard(cardToScryfallCard(c), 'binder')}
-        activeDeck={activeDeck}
-      />
+      {showBinderChecklistModal && (
+        <Suspense fallback={null}>
+          <BinderChecklistModal
+            isOpen={showBinderChecklistModal}
+            onClose={handleCloseBinderChecklistModal}
+            cards={collectionCards}
+            binders={binders}
+            selectedBinderId={activeDeck.binderId || 'all'}
+            onSelectBinderId={handleSelectBinderId}
+            onUpdateCollectionCard={handleUpdateCollectionCardFromModal}
+            onSelectCard={(c) => onSelectCard(cardToScryfallCard(c), 'binder')}
+            activeDeck={activeDeck}
+          />
+        </Suspense>
+      )}
 
       {/* 1-Second Delayed Image Hover Popup */}
       <ImageHoverPopup preview={hoverPreview} />
@@ -4420,6 +4558,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const thumbUrl =
       (card.imageUrl ? card.imageUrl.replace('version=small', 'version=normal') : undefined) ||
       (card.scryfallId ? `https://api.scryfall.com/cards/${card.scryfallId}?format=image&version=normal` : undefined);
+    const backImgUrl = getCardBackImageUrl(card);
+    const isFlipped = Boolean(backImgUrl && flippedDeckCardIds.has(card.id));
+    const activePileImgUrl = isFlipped && backImgUrl ? backImgUrl : (thumbUrl || 'https://cards.scryfall.io/back.jpg');
     const isThisCommander =
       card.category === 'commander' ||
       commanderCards.some((c) => c.id === card.id || (c.name && card.name && c.name.toLowerCase() === card.name.toLowerCase()));
@@ -4453,7 +4594,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         {...getCardChordProps({
           name: card.name,
           imageUrl: getCardLargeImageUrl(card),
-          backImageUrl: card.backImageUrl,
+          backImageUrl: backImgUrl || card.backImageUrl,
           scryfallId: card.scryfallId,
           manaCost: card.manaCost || card.mana_cost,
           typeLine: card.type_line || card.typeLine,
@@ -4471,17 +4612,27 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       >
         {/* Full Card Image */}
         <img
-          src={thumbUrl || 'https://cards.scryfall.io/back.jpg'}
+          src={activePileImgUrl}
           alt={card.name}
           loading="lazy"
           className="w-full h-full object-cover pointer-events-none select-none"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            if (card.scryfallId && !e.currentTarget.src.includes('format=image')) {
+            if (isFlipped && thumbUrl && e.currentTarget.src !== thumbUrl) {
+              e.currentTarget.src = thumbUrl;
+            } else if (card.scryfallId && !e.currentTarget.src.includes('format=image')) {
               e.currentTarget.src = `https://api.scryfall.com/cards/${card.scryfallId}?format=image&version=normal`;
             }
           }}
         />
+        {backImgUrl && (
+          <CardFlipOverlayButton
+            isFlipped={isFlipped}
+            onToggle={() => toggleDeckCardFlip(card.id)}
+            cardName={card.name}
+            size="sm"
+          />
+        )}
 
         {/* Resting Badges on Top (visible when NOT hovered) */}
         <div
@@ -4858,7 +5009,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 const canonicalName = getCardNames(card).oracleName || card.name;
                 const cleanName = normalizeCardQuotes((typeof canonicalName === 'string' ? canonicalName : '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '')).trim().toLowerCase();
                 const cross = crossDeckUsageMap.get(cleanName);
-                const isOvercommitted = !canHaveAnyNumberOfCopies(card) && inCol > 0 && cross && cross.totalUsed > inCol;
+                const isOvercommitted = !activeDeck.isArchived && !canHaveAnyNumberOfCopies(card) && inCol > 0 && cross && cross.totalUsed > inCol;
 
                 if (isOvercommitted) {
                   const deckListSummary = cross.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ');
@@ -5091,6 +5242,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const unitPrice = getCardUnitPrice(card);
     const lineTotal = ((Number(unitPrice) || 0) * card.quantity).toFixed(2);
     const thumbUrl = card.imageUrl || (card.scryfallId ? `https://api.scryfall.com/cards/${card.scryfallId}?format=image&version=small` : undefined);
+    const backImgUrl = getCardBackImageUrl(card);
+    const isFlipped = Boolean(backImgUrl && flippedDeckCardIds.has(card.id));
+    const activeGridImgUrl = isFlipped && backImgUrl ? backImgUrl : (thumbUrl || 'https://cards.scryfall.io/back.jpg');
     const isThisCommander = card.category === 'commander';
     const canAddAsCommander =
       (isCommanderDeck || deck.cards.length > 0) &&
@@ -5112,7 +5266,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           {...getCardChordProps({
             name: card.name,
             imageUrl: getCardLargeImageUrl(card),
-            backImageUrl: card.backImageUrl,
+            backImageUrl: backImgUrl || card.backImageUrl,
             scryfallId: card.scryfallId,
             manaCost: card.manaCost,
             typeLine: card.type_line,
@@ -5123,17 +5277,26 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           title="Click to inspect, or Right+Left click together to pop up larger image"
         >
           <img
-            src={thumbUrl || 'https://cards.scryfall.io/back.jpg'}
+            src={activeGridImgUrl}
             alt={card.name}
             loading="lazy"
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
             referrerPolicy="no-referrer"
             onError={(e) => {
-              if (card.scryfallId && !e.currentTarget.src.includes('format=image')) {
+              if (isFlipped && thumbUrl && e.currentTarget.src !== thumbUrl) {
+                e.currentTarget.src = thumbUrl;
+              } else if (card.scryfallId && !e.currentTarget.src.includes('format=image')) {
                 e.currentTarget.src = `https://api.scryfall.com/cards/${card.scryfallId}?format=image&version=small`;
               }
             }}
           />
+          {backImgUrl && (
+            <CardFlipOverlayButton
+              isFlipped={isFlipped}
+              onToggle={() => toggleDeckCardFlip(card.id)}
+              cardName={card.name}
+            />
+          )}
           {isThisCommander && (
             <div className="absolute top-1.5 left-1.5 bg-fuchsia-950/95 border border-fuchsia-500/60 rounded-md px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-300 flex items-center gap-1 shadow-md z-10">
               <Crown className="w-2.5 h-2.5 text-fuchsia-400" />
@@ -5163,7 +5326,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               const canonicalName = getCardNames(card).oracleName || card.name;
               const cleanName = normalizeCardQuotes((typeof canonicalName === 'string' ? canonicalName : '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '')).trim().toLowerCase();
               const cross = crossDeckUsageMap.get(cleanName);
-              const isOvercommitted = !canHaveAnyNumberOfCopies(card) && inCol > 0 && cross && cross.totalUsed > inCol;
+              const isOvercommitted = !activeDeck.isArchived && !canHaveAnyNumberOfCopies(card) && inCol > 0 && cross && cross.totalUsed > inCol;
 
               if (isOvercommitted) {
                 const deckListSummary = cross.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ');

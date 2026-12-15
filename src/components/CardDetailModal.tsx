@@ -18,6 +18,7 @@ import { ScryfallCard, Deck, DeckCard, CollectionCard, CardCondition, DeckCatego
 import { getCardImageUrl, getCardBackImageUrl, getCardById, fetchCardPrints, handleCardImageError, getCardFromLocalCache, localCardCache, cardByIdCache } from '../services/api';
 import { DeckService } from '../services/deckService';
 import { ManaCostBadge } from './ManaCostBadge';
+import { CardFlipOverlayButton } from './CardFlipOverlayButton';
 import { getCardNames } from '../utils/cardNameUtils';
 import { getBinderPrintingCounts } from '../utils/cardUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardLegalInCommander, getCardEffectiveColors, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
@@ -393,6 +394,13 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               <div className="absolute top-2 right-2 p-1.5 rounded-full bg-slate-950/80 text-fuchsia-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               </div>
+            )}
+            {backImageUrl && (
+              <CardFlipOverlayButton
+                isFlipped={showBackFace}
+                onToggle={() => setShowBackFace((prev) => !prev)}
+                cardName={displayCard.name}
+              />
             )}
           </div>
 

@@ -9,7 +9,9 @@ import {
   Search, 
   FolderPlus,
   Upload,
-  ExternalLink
+  ExternalLink,
+  Archive,
+  ArchiveRestore
 } from 'lucide-react';
 import { Deck, MTGFormat, CollectionCard } from '../types/mtg';
 import { calculateDeckStats, buildCollectionLookup, calculateDeckCompletion } from '../utils/deckUtils';
@@ -24,6 +26,7 @@ interface DeckListProps {
   onCreateDeck: (newDeck: Partial<Deck>) => void;
   onDuplicateDeck: (deck: Deck) => void;
   onDeleteDeck: (deckId: string) => void;
+  onToggleArchiveDeck?: (deck: Deck, isArchived: boolean) => Promise<void> | void;
   onSaveDeck?: (deckToSave: Deck) => Promise<void> | void;
   onImportDeck?: (newDeck: Deck, shouldSaveCurrentDeck: boolean) => Promise<void>;
   onImportOverwriteDeck?: (overwrittenDeck: Deck, originalDeck?: Deck) => Promise<void>;
@@ -37,12 +40,14 @@ export const DeckList: React.FC<DeckListProps> = ({
   onCreateDeck,
   onDuplicateDeck,
   onDeleteDeck,
+  onToggleArchiveDeck,
   onSaveDeck,
   onImportDeck,
   onImportOverwriteDeck,
   onBatchImportCompleted,
 }) => {
   const [filterFormat, setFilterFormat] = useState<string>('all');
+  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [confirmState, setConfirmState] = useState<{isOpen: boolean, title: string, message: string, onConfirm: () => void}>({isOpen: false, title: '', message: '', onConfirm: () => {}});
   const [searchQuery, setSearchQuery] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -84,15 +89,24 @@ export const DeckList: React.FC<DeckListProps> = ({
   const [newDeckFormat, setNewDeckFormat] = useState<MTGFormat>('commander');
   const [newDeckDesc, setNewDeckDesc] = useState('');
 
+  const activeDecksCount = React.useMemo(() => decks.filter((d) => !d.isArchived).length, [decks]);
+  const archivedDecksCount = React.useMemo(() => decks.filter((d) => Boolean(d.isArchived)).length, [decks]);
+
   const filteredDecks = decks
     .filter((d) => {
+      const matchArchive =
+        archiveFilter === 'all'
+          ? true
+          : archiveFilter === 'archived'
+            ? Boolean(d.isArchived)
+            : !d.isArchived;
       const matchFormat = filterFormat === 'all' || d.format === filterFormat;
       const matchSearch = 
         !searchQuery.trim() || 
         d.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
         d.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
         d.commanderName?.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchFormat && matchSearch;
+      return matchArchive && matchFormat && matchSearch;
     })
     .sort((a, b) => {
       if (sortBy === 'completion') {
@@ -191,22 +205,61 @@ export const DeckList: React.FC<DeckListProps> = ({
         </div>
       </div>
 
-      {/* Format Pills & Sort Dropdown */}
-      <div className="flex items-center justify-between gap-3 overflow-x-auto pb-1 text-xs">
+      {/* Format Pills, Active/Archived Switcher & Sort Dropdown */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1 text-xs">
         <div className="flex items-center gap-1.5 overflow-x-auto">
-        {formats.map((fmt) => (
-          <button
-            key={fmt.id}
-            onClick={() => setFilterFormat(fmt.id)}
-            className={`px-3 py-1.5 rounded-lg whitespace-nowrap font-medium transition-colors ${
-              filterFormat === fmt.id
-                ? 'bg-slate-800 text-fuchsia-400 border border-fuchsia-500/30'
-                : 'bg-slate-900/60 text-slate-400 hover:text-slate-200 border border-slate-800/80'
-            }`}
-          >
-            {fmt.label}
-          </button>
-        ))}
+          {/* Active / Archived / All segmented toggle */}
+          <div className="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 shrink-0 mr-1">
+            <button
+              type="button"
+              onClick={() => setArchiveFilter('active')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                archiveFilter === 'active'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Active ({activeDecksCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setArchiveFilter('archived')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                archiveFilter === 'archived'
+                  ? 'bg-amber-950/80 text-amber-300 border border-amber-500/30'
+                  : 'text-slate-400 hover:text-amber-300'
+              }`}
+              title="Archived decks are still accessible, but their cards do not count as in use"
+            >
+              <Archive className="w-3 h-3" />
+              <span>Archived ({archivedDecksCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setArchiveFilter('all')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                archiveFilter === 'all'
+                  ? 'bg-slate-800 text-fuchsia-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              All ({decks.length})
+            </button>
+          </div>
+
+          {formats.map((fmt) => (
+            <button
+              key={fmt.id}
+              onClick={() => setFilterFormat(fmt.id)}
+              className={`px-3 py-1.5 rounded-lg whitespace-nowrap font-medium transition-colors cursor-pointer ${
+                filterFormat === fmt.id
+                  ? 'bg-slate-800 text-fuchsia-400 border border-fuchsia-500/30'
+                  : 'bg-slate-900/60 text-slate-400 hover:text-slate-200 border border-slate-800/80'
+              }`}
+            >
+              {fmt.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 text-xs">
@@ -234,7 +287,11 @@ export const DeckList: React.FC<DeckListProps> = ({
             return (
               <div
                 key={deck.id}
-                className="group relative bg-slate-900 border border-slate-800 hover:border-fuchsia-500/60 rounded-2xl overflow-hidden shadow-xl transition-all duration-200 hover:-translate-y-1 flex flex-col justify-between"
+                className={`group relative bg-slate-900 border rounded-2xl overflow-hidden shadow-xl transition-all duration-200 hover:-translate-y-1 flex flex-col justify-between ${
+                  deck.isArchived
+                    ? 'border-amber-900/50 hover:border-amber-500/60'
+                    : 'border-slate-800 hover:border-fuchsia-500/60'
+                }`}
               >
                 {/* Deck Card Banner */}
                 <div
@@ -248,7 +305,9 @@ export const DeckList: React.FC<DeckListProps> = ({
                     <img
                       src={coverArt}
                       alt={deck.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+                        deck.isArchived ? 'saturate-50 opacity-80' : ''
+                      }`}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
                         if (deck.cards[0]?.scryfallId && !e.currentTarget.src.includes('format=image')) {
@@ -267,10 +326,19 @@ export const DeckList: React.FC<DeckListProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/40 to-transparent" />
 
                   {/* Format Pill & Value */}
-                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 flex-wrap max-w-[65%]">
                     <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-xs border border-slate-700/80 text-[10px] uppercase font-bold text-fuchsia-400">
                       {deck.format}
                     </span>
+                    {deck.isArchived && (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/90 backdrop-blur-xs border border-amber-500/50 text-[10px] uppercase font-bold text-amber-300"
+                        title="Archived deck — cards do not count toward in-use totals"
+                      >
+                        <Archive className="w-2.5 h-2.5" />
+                        Archived
+                      </span>
+                    )}
                     {deck.commanderName && (
                       <span className="px-2 py-0.5 rounded-md bg-fuchsia-950/80 backdrop-blur-xs border border-amber-700/80 text-[10px] font-semibold text-fuchsia-300 truncate max-w-[140px]">
                         {deck.commanderName}
@@ -371,11 +439,36 @@ export const DeckList: React.FC<DeckListProps> = ({
                           e.stopPropagation();
                           onDuplicateDeck(deck);
                         }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
                         title="Duplicate deck"
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
+                      {onToggleArchiveDeck && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleArchiveDeck(deck, !deck.isArchived);
+                          }}
+                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                            deck.isArchived
+                              ? 'text-amber-300 hover:text-amber-200 hover:bg-amber-950/50'
+                              : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800'
+                          }`}
+                          title={
+                            deck.isArchived
+                              ? `Unarchive "${deck.name}"`
+                              : `Archive "${deck.name}" (excludes cards from in-use counts)`
+                          }
+                        >
+                          {deck.isArchived ? (
+                            <ArchiveRestore className="w-3.5 h-3.5" />
+                          ) : (
+                            <Archive className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -386,7 +479,7 @@ export const DeckList: React.FC<DeckListProps> = ({
                             onConfirm: () => onDeleteDeck(deck.id)
                           });
                         }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
                         title="Delete deck"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -400,18 +493,39 @@ export const DeckList: React.FC<DeckListProps> = ({
         </div>
       ) : (
         <div className="text-center py-16 px-4 rounded-2xl bg-slate-900/40 border border-slate-800/80 text-slate-400 space-y-3">
-          <Layers className="w-10 h-10 mx-auto text-slate-600" />
-          <h3 className="text-base font-semibold text-slate-200">No decks found</h3>
-          <p className="text-xs max-w-sm mx-auto text-slate-500">
-            {searchQuery ? 'No decks match your filter criteria.' : 'Create your first custom Magic: The Gathering deck to start building.'}
-          </p>
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950 text-xs font-bold transition-colors mt-2"
-          >
-            <Plus className="w-4 h-4" />
-            Create New Deck
-          </button>
+          {archiveFilter === 'archived' ? (
+            <>
+              <Archive className="w-10 h-10 mx-auto text-slate-600" />
+              <h3 className="text-base font-semibold text-slate-200">No archived decks</h3>
+              <p className="text-xs max-w-sm mx-auto text-slate-500">
+                {searchQuery
+                  ? 'No archived decks match your filter criteria.'
+                  : 'Archive retired or disassembled decks to keep them accessible without counting their cards as in use.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setArchiveFilter('active')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors mt-2 cursor-pointer"
+              >
+                View Active Decks
+              </button>
+            </>
+          ) : (
+            <>
+              <Layers className="w-10 h-10 mx-auto text-slate-600" />
+              <h3 className="text-base font-semibold text-slate-200">No decks found</h3>
+              <p className="text-xs max-w-sm mx-auto text-slate-500">
+                {searchQuery ? 'No decks match your filter criteria.' : 'Create your first custom Magic: The Gathering deck to start building.'}
+              </p>
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950 text-xs font-bold transition-colors mt-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Create New Deck
+              </button>
+            </>
+          )}
         </div>
       )}
 

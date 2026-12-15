@@ -213,6 +213,34 @@ export function normalizeCard(card: any): DeckCard {
   };
 }
 
+const ARCHIVED_DECK_TAG = '__archived__';
+const ARCHIVED_DECKS_STORAGE_KEY = 'mtg_archived_decks';
+
+function readArchivedDecksMap(): Record<string, { isArchived: boolean; archivedAt?: number }> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ARCHIVED_DECKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeArchivedDeckFlag(deckId: string, isArchived: boolean, archivedAt?: number): void {
+  if (!deckId || typeof window === 'undefined') return;
+  try {
+    const map = readArchivedDecksMap();
+    if (isArchived) {
+      map[deckId] = { isArchived: true, archivedAt: archivedAt || Date.now() };
+    } else {
+      delete map[deckId];
+    }
+    localStorage.setItem(ARCHIVED_DECKS_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
 /**
  * Normalizes a raw Deck object from remote C# API or local state.
  */
@@ -244,6 +272,36 @@ export function normalizeDeck(deck: any): Deck {
     } catch {}
   }
 
+  const rawTags: string[] = Array.isArray(deck.tags ?? deck.Tags) ? (deck.tags ?? deck.Tags) : [];
+  const hasArchivedTag = rawTags.includes(ARCHIVED_DECK_TAG);
+  const cleanTags = rawTags.filter((t) => t !== ARCHIVED_DECK_TAG);
+
+  const explicitArchived =
+    typeof deck.isArchived === 'boolean'
+      ? deck.isArchived
+      : typeof deck.IsArchived === 'boolean'
+        ? deck.IsArchived
+        : typeof deck.archived === 'boolean'
+          ? deck.archived
+          : undefined;
+
+  const localArchivedEntry = deckId ? readArchivedDecksMap()[deckId] : undefined;
+  const isArchived =
+    explicitArchived !== undefined
+      ? explicitArchived
+      : hasArchivedTag
+        ? true
+        : Boolean(localArchivedEntry?.isArchived);
+
+  const rawArchivedAt = deck.archivedAt ?? deck.ArchivedAt;
+  const archivedAt = isArchived
+    ? (rawArchivedAt ? parseTimestamp(rawArchivedAt) : localArchivedEntry?.archivedAt)
+    : undefined;
+
+  if (deckId && (explicitArchived !== undefined || hasArchivedTag)) {
+    writeArchivedDeckFlag(deckId, isArchived, archivedAt);
+  }
+
   return {
     ...deck,
     id: deckId,
@@ -257,7 +315,9 @@ export function normalizeDeck(deck: any): Deck {
     coverCardUrl: deck.coverCardUrl ?? deck.CoverCardUrl,
     mtgNexusEditThreadUrl: mtgNexusEditThreadUrl ? mtgNexusEditThreadUrl.trim() : undefined,
     mtgNexusEditThreadURL: mtgNexusEditThreadUrl ? mtgNexusEditThreadUrl.trim() : undefined,
-    tags: deck.tags ?? deck.Tags ?? [],
+    tags: cleanTags,
+    isArchived,
+    archivedAt,
     createdAt: parseTimestamp(deck.createdAt ?? deck.CreatedAt),
     updatedAt: parseTimestamp(deck.updatedAt ?? deck.UpdatedAt),
     cards,
@@ -749,12 +809,23 @@ export async function saveRemoteDeck(deck: Deck): Promise<boolean> {
     '';
   const mtgNexusEditThreadUrl = rawNexusUrl.trim() || undefined;
 
+  const isArchived = Boolean(deck.isArchived);
+  const archivedAt = isArchived ? (deck.archivedAt || Date.now()) : undefined;
+  const baseTags = Array.isArray(deck.tags) ? deck.tags.filter((t) => t !== ARCHIVED_DECK_TAG) : [];
+  const wireTags = isArchived ? [...baseTags, ARCHIVED_DECK_TAG] : baseTags;
+
   const preparedDeck = {
     ...deck,
     deckId: deck.id || (deck as any).deckId,
     id: deck.id || (deck as any).deckId,
     mtgNexusEditThreadUrl,
     mtgNexusEditThreadURL: mtgNexusEditThreadUrl,
+    isArchived,
+    IsArchived: isArchived,
+    archivedAt,
+    ArchivedAt: archivedAt,
+    tags: wireTags,
+    Tags: wireTags,
     totalCards: (deck.cards || []).reduce((sum, c) => sum + (c.quantity || 1), 0),
     cards: (deck.cards || []).map((c) => {
       const typeLine = c.type_line || (c as any).typeLine || (c as any).TypeLine || '';
@@ -1454,6 +1525,7 @@ function areDeckMetadataAndDetailsEqual(deckA: Deck, deckB: Deck): boolean {
   if ((deckA.commanderName || '').trim() !== (deckB.commanderName || '').trim()) return false;
   if ((deckA.coverCardUrl || '') !== (deckB.coverCardUrl || '')) return false;
   if ((deckA.mtgNexusEditThreadUrl || '').trim() !== (deckB.mtgNexusEditThreadUrl || '').trim()) return false;
+  if (Boolean(deckA.isArchived) !== Boolean(deckB.isArchived)) return false;
   return getDeckDetailedCardsSignature(deckA.cards) === getDeckDetailedCardsSignature(deckB.cards);
 }
 
@@ -2111,10 +2183,14 @@ export class DeckService {
   private static lastSavedDecks: Map<string, Deck> = new Map();
 
   private static cachedFlatCollection: CollectionCard[] | null = null;
+  private static decksCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
   private static bindersCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
   private static binderRemoteSaveTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private static binderRemoteSaveInFlight: Set<string> = new Set();
   private static binderRemoteSaveQueued: Set<string> = new Set();
+  private static binderSaveState: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
+  private static binderSaveStateListeners: Set<(state: 'idle' | 'saving' | 'saved' | 'error') => void> = new Set();
+  private static binderSavedResetTimer: ReturnType<typeof setTimeout> | null = null;
   private static hasUnloadFlushListener = false;
 
   private static setBindersLoading(loading: boolean) {
@@ -2188,10 +2264,26 @@ export class DeckService {
 
   public static persistDecksToCache(decks: Deck[]) {
     if (typeof window === 'undefined') return;
+    if (this.decksCachePersistTimer) {
+      clearTimeout(this.decksCachePersistTimer);
+      this.decksCachePersistTimer = null;
+    }
     try {
       const key = this.getCacheKey('decks');
       localStorage.setItem(key, JSON.stringify(decks));
     } catch {}
+  }
+
+  private static scheduleDecksCachePersist(delayMs: number = 400) {
+    if (typeof window === 'undefined') return;
+    this.ensureUnloadFlushListener();
+    if (this.decksCachePersistTimer) {
+      clearTimeout(this.decksCachePersistTimer);
+    }
+    this.decksCachePersistTimer = setTimeout(() => {
+      this.decksCachePersistTimer = null;
+      this.persistDecksToCache(this.inMemoryDecks);
+    }, delayMs);
   }
 
   public static persistBindersToCache(binders: Binder[]) {
@@ -2218,10 +2310,62 @@ export class DeckService {
     }, delayMs);
   }
 
+  private static setBinderSaveState(state: 'idle' | 'saving' | 'saved' | 'error') {
+    if (this.binderSavedResetTimer) {
+      clearTimeout(this.binderSavedResetTimer);
+      this.binderSavedResetTimer = null;
+    }
+    if (this.binderSaveState !== state) {
+      this.binderSaveState = state;
+      this.binderSaveStateListeners.forEach((fn) => fn(state));
+    }
+    if (state === 'saved') {
+      this.binderSavedResetTimer = setTimeout(() => {
+        this.binderSavedResetTimer = null;
+        if (this.binderSaveState === 'saved') {
+          this.binderSaveState = 'idle';
+          this.binderSaveStateListeners.forEach((fn) => fn('idle'));
+        }
+      }, 2500);
+    }
+  }
+
+  public static onBinderSaveStateChange(
+    callback: (state: 'idle' | 'saving' | 'saved' | 'error') => void
+  ): () => void {
+    this.binderSaveStateListeners.add(callback);
+    callback(this.binderSaveState);
+    return () => this.binderSaveStateListeners.delete(callback);
+  }
+
+  public static async flushPendingBinderSaves(): Promise<void> {
+    if (this.bindersCachePersistTimer) {
+      clearTimeout(this.bindersCachePersistTimer);
+      this.bindersCachePersistTimer = null;
+      this.persistBindersToCache(this.inMemoryBinders);
+    }
+    const pendingIds = Array.from(this.binderRemoteSaveTimers.keys());
+    const promises: Promise<void>[] = [];
+    for (const id of pendingIds) {
+      const timer = this.binderRemoteSaveTimers.get(id);
+      if (timer) clearTimeout(timer);
+      this.binderRemoteSaveTimers.delete(id);
+      promises.push(this.flushRemoteBinderSave(id));
+    }
+    if (promises.length > 0) {
+      await Promise.all(promises);
+    }
+  }
+
   private static ensureUnloadFlushListener() {
     if (this.hasUnloadFlushListener || typeof window === 'undefined') return;
     this.hasUnloadFlushListener = true;
     const flushAll = () => {
+      if (this.decksCachePersistTimer) {
+        clearTimeout(this.decksCachePersistTimer);
+        this.decksCachePersistTimer = null;
+        this.persistDecksToCache(this.inMemoryDecks);
+      }
       if (this.bindersCachePersistTimer) {
         clearTimeout(this.bindersCachePersistTimer);
         this.bindersCachePersistTimer = null;
@@ -2411,6 +2555,9 @@ export class DeckService {
 
     const runSync = (async () => {
       try {
+        // Flush any queued local binder edits before pulling from remote so nothing is overwritten
+        await this.flushPendingBinderSaves();
+
         // Unblock decks from binders: update and render each immediately as soon as its DB fetch resolves!
         const decksPromise = getRemoteDecks().then((remoteDecks) => {
           this.inMemoryDecks = remoteDecks;
@@ -2420,7 +2567,7 @@ export class DeckService {
           }
           this.unsavedDeckIds.clear();
           this.notifyUnsavedChanges();
-          this.persistDecksToCache(remoteDecks);
+          this.scheduleDecksCachePersist();
           this.notifyDecks();
           console.log(`[DeckService] ⚡ Decks retrieved and notified immediately (${remoteDecks.length} deck(s)).`);
           return remoteDecks;
@@ -2428,9 +2575,21 @@ export class DeckService {
 
         const bindersPromise = fetchRemoteBindersResult().then((result) => {
           if (result.ok) {
-            this.inMemoryBinders = result.binders;
+            // Preserve any binder that received a brand-new local edit while this fetch was in flight
+            const mergedBinders = result.binders.map((remoteB) => {
+              if (
+                this.binderRemoteSaveTimers.has(remoteB.id) ||
+                this.binderRemoteSaveInFlight.has(remoteB.id) ||
+                this.binderRemoteSaveQueued.has(remoteB.id)
+              ) {
+                const localB = this.inMemoryBinders.find((b) => b.id === remoteB.id);
+                if (localB) return localB;
+              }
+              return remoteB;
+            });
+            this.inMemoryBinders = mergedBinders;
             this.bindersLoadedFromDb = true;
-            this.persistBindersToCache(this.inMemoryBinders);
+            this.scheduleBindersCachePersist();
             this.setBindersLoading(false);
             this.notifyBinders();
             console.log(`[DeckService] ⚡ Binders retrieved from DB and notified (${this.inMemoryBinders.length} binder(s)).`);
@@ -2699,7 +2858,7 @@ export class DeckService {
       this.unsavedDeckIds.delete(updated.id);
       this.notifyUnsavedChanges();
       this.clearDeckFormatCache(updated.id);
-      this.persistDecksToCache(this.inMemoryDecks);
+      this.scheduleDecksCachePersist();
 
       // If this save had no card list changes (e.g. metadata/price/enrichment update),
       // remove the spurious snapshot the backend auto-archived during POST.
@@ -2733,9 +2892,32 @@ export class DeckService {
   }
 
   /**
+   * Archive or unarchive a deck without creating a deck history snapshot.
+   * Archived decks remain accessible but are excluded from cross-deck "in use" card counts.
+   */
+  static async setDeckArchived(deckId: string, isArchived: boolean): Promise<Deck | null> {
+    const existing = this.inMemoryDecks.find((d) => d.id === deckId);
+    if (!existing) return null;
+
+    const archivedAt = isArchived ? Date.now() : undefined;
+    writeArchivedDeckFlag(deckId, isArchived, archivedAt);
+
+    const updatedDeck: Deck = normalizeDeck({
+      ...existing,
+      isArchived,
+      archivedAt,
+      updatedAt: Date.now(),
+    });
+
+    await this.saveDeck(updatedDeck, { skipSnapshot: true, forceRemoteSave: true });
+    return updatedDeck;
+  }
+
+  /**
    * Delete a deck from the remote server
    */
   static async deleteDeck(deckId: string): Promise<void> {
+    writeArchivedDeckFlag(deckId, false);
     this.clearDeckFormatCache(deckId);
     this.unsavedDeckIds.delete(deckId);
     this.lastSavedDecks.delete(deckId);
@@ -2748,8 +2930,8 @@ export class DeckService {
     });
     this.notifyUnsavedChanges();
     this.inMemoryDecks = this.inMemoryDecks.filter((d) => d.id !== deckId);
-    this.persistDecksToCache(this.inMemoryDecks);
     this.notifyDecks();
+    this.scheduleDecksCachePersist();
 
     this.setStatus('syncing');
     const ok = await deleteRemoteDeck(deckId);
@@ -2781,6 +2963,7 @@ export class DeckService {
         if (!latestBinder) break;
 
         this.setStatus('syncing');
+        this.setBinderSaveState('saving');
         lastOk = await saveRemoteBinder(latestBinder);
 
         if (!this.binderRemoteSaveQueued.has(binderId)) {
@@ -2790,6 +2973,7 @@ export class DeckService {
 
       if (this.binderRemoteSaveInFlight.size <= 1 && this.binderRemoteSaveTimers.size === 0) {
         this.setStatus(lastOk ? 'synced' : 'offline');
+        this.setBinderSaveState(lastOk ? 'saved' : 'error');
       }
     } finally {
       this.binderRemoteSaveInFlight.delete(binderId);
@@ -2834,6 +3018,7 @@ export class DeckService {
 
     if (debounceMs > 0) {
       this.ensureUnloadFlushListener();
+      this.setBinderSaveState('saving');
       const timer = setTimeout(() => {
         this.binderRemoteSaveTimers.delete(updated.id);
         void this.flushRemoteBinderSave(updated.id);
@@ -3005,16 +3190,14 @@ export class DeckService {
       : totalQty;
     const remainingQty = totalQty - qtyToConvert;
 
-    // Check if price needs updating based on new finish
+    // Use locally cached price immediately so the foil toggle updates without waiting on network
     let targetPrice = card.currentPriceUsd;
-    try {
-      if (card.scryfallId) {
-        const scryfallCard = await getCardById(card.scryfallId);
-        if (scryfallCard) {
-          targetPrice = getTcgplayerMarketPrice(scryfallCard, newFoil) || targetPrice;
-        }
-      }
-    } catch {}
+    const cachedScryfall = card.scryfallId
+      ? cardByIdCache.get(card.scryfallId.toLowerCase())
+      : undefined;
+    if (cachedScryfall) {
+      targetPrice = getTcgplayerMarketPrice(cachedScryfall, newFoil) || targetPrice;
+    }
 
     const currentCards = [...(targetBinder.cards || [])];
     const cardIndex = currentCards.findIndex((c) => c.id === cardId);
@@ -3032,10 +3215,12 @@ export class DeckService {
     );
 
     let merged = false;
+    let affectedCardId = cardId;
 
     if (matchingOtherIdx >= 0) {
       // Merge into existing card stack
       merged = true;
+      affectedCardId = currentCards[matchingOtherIdx].id;
       currentCards[matchingOtherIdx] = {
         ...currentCards[matchingOtherIdx],
         quantity: currentCards[matchingOtherIdx].quantity + qtyToConvert,
@@ -3057,9 +3242,11 @@ export class DeckService {
           ...card,
           quantity: remainingQty,
         };
+        const newId = `col-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        affectedCardId = newId;
         const newCardEntry: CollectionCard = {
           ...card,
-          id: `col-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          id: newId,
           isFoil: newFoil,
           quantity: qtyToConvert,
           currentPriceUsd: targetPrice !== undefined ? targetPrice : card.currentPriceUsd,
@@ -3081,11 +3268,35 @@ export class DeckService {
     const updatedBinder: Binder = {
       ...targetBinder,
       cards: currentCards,
-      cardCount: currentCards.reduce((acc, c) => acc + c.quantity, 0),
+      cardCount: currentCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
-    await this.saveBinder(updatedBinder);
+    await this.saveBinder(updatedBinder, { debounceMs: 400 });
+
+    // If Scryfall data wasn't already cached, refresh the finish price in the background
+    if (!cachedScryfall && card.scryfallId) {
+      const targetBinderId = targetBinder.id;
+      const scryfallId = card.scryfallId;
+      void (async () => {
+        try {
+          const scryfallCard = await getCardById(scryfallId);
+          if (!scryfallCard) return;
+          const fetchedPrice = getTcgplayerMarketPrice(scryfallCard, newFoil);
+          if (!fetchedPrice || fetchedPrice === targetPrice) return;
+          const latestBinder = this.inMemoryBinders.find((b) => b.id === targetBinderId);
+          if (!latestBinder) return;
+          const latestCards = [...(latestBinder.cards || [])];
+          const idx = latestCards.findIndex((c) => c.id === affectedCardId && Boolean(c.isFoil) === newFoil);
+          if (idx === -1) return;
+          latestCards[idx] = { ...latestCards[idx], currentPriceUsd: fetchedPrice };
+          await this.saveBinder(
+            { ...latestBinder, cards: latestCards, updatedAt: Date.now() },
+            { debounceMs: 400 }
+          );
+        } catch {}
+      })();
+    }
 
     return {
       newFoil,
@@ -3095,23 +3306,28 @@ export class DeckService {
   }
 
   /**
-   * Remove a card from its binder
+   * Remove a card from its binder and return the removed card so callers can offer Undo.
    */
-  static async deleteCollectionCard(cardId: string): Promise<void> {
+  static async deleteCollectionCard(
+    cardId: string,
+    options?: { debounceMs?: number }
+  ): Promise<{ card: CollectionCard; binderId: string } | null> {
     for (const binder of this.inMemoryBinders) {
       const cards = binder.cards || [];
-      if (cards.some((c) => c.id === cardId)) {
+      const removed = cards.find((c) => c.id === cardId);
+      if (removed) {
         const updatedCards = cards.filter((c) => c.id !== cardId);
         const updatedBinder: Binder = {
           ...binder,
           cards: updatedCards,
-          cardCount: updatedCards.reduce((acc, c) => acc + c.quantity, 0),
+          cardCount: updatedCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
           updatedAt: Date.now(),
         };
-        await this.saveBinder(updatedBinder);
-        break;
+        await this.saveBinder(updatedBinder, options);
+        return { card: { ...removed, binderId: removed.binderId || binder.id }, binderId: binder.id };
       }
     }
+    return null;
   }
 
   /**
@@ -3704,17 +3920,27 @@ export class DeckService {
    */
   public static clearUserData(): void {
     console.log('[DeckService] 🧹 Clearing user data on logout.');
+    if (this.decksCachePersistTimer) {
+      clearTimeout(this.decksCachePersistTimer);
+      this.decksCachePersistTimer = null;
+    }
     if (this.bindersCachePersistTimer) {
       clearTimeout(this.bindersCachePersistTimer);
       this.bindersCachePersistTimer = null;
     }
+    if (this.binderSavedResetTimer) {
+      clearTimeout(this.binderSavedResetTimer);
+      this.binderSavedResetTimer = null;
+    }
     this.binderRemoteSaveTimers.forEach((timer) => clearTimeout(timer));
     this.binderRemoteSaveTimers.clear();
     this.binderRemoteSaveQueued.clear();
+    this.setBinderSaveState('idle');
     this.cachedFlatCollection = null;
     try {
       localStorage.removeItem(this.getCacheKey('decks'));
       localStorage.removeItem(this.getCacheKey('binders'));
+      localStorage.removeItem(ARCHIVED_DECKS_STORAGE_KEY);
     } catch {}
     this.inMemoryDecks = [];
     this.inMemoryDeckHistory.clear();

@@ -271,13 +271,31 @@ if (typeof window !== 'undefined') {
   }
 }
 
+let persistLocalCardsTimer: ReturnType<typeof setTimeout> | null = null;
+
 function persistLocalCards() {
   if (typeof window === 'undefined') return;
-  try {
-    // Keep most recent 1200 paper cards in localStorage
-    const sample = Array.from(new Set(localCardCache.values())).filter((c) => !isDigitalOnlyCard(c) && !c.digital).slice(0, 1200);
-    localStorage.setItem(LOCAL_CARD_CACHE_KEY, JSON.stringify(sample));
-  } catch {}
+  if (persistLocalCardsTimer) {
+    clearTimeout(persistLocalCardsTimer);
+  }
+  const writeCache = () => {
+    persistLocalCardsTimer = null;
+    try {
+      // Keep most recent 1200 paper cards in localStorage
+      const sample = Array.from(new Set(localCardCache.values()))
+        .filter((c) => !isDigitalOnlyCard(c) && !c.digital)
+        .slice(0, 1200);
+      localStorage.setItem(LOCAL_CARD_CACHE_KEY, JSON.stringify(sample));
+    } catch {}
+  };
+  persistLocalCardsTimer = setTimeout(() => {
+    const ric = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => void) | undefined;
+    if (typeof ric === 'function') {
+      ric(writeCache, { timeout: 2000 });
+    } else {
+      writeCache();
+    }
+  }, 800);
 }
 
 export async function searchCards(options: SearchOptions): Promise<SearchResult> {
@@ -1274,24 +1292,89 @@ export function getCardImageUrl(
   return 'https://cards.scryfall.io/back.jpg';
 }
 
-export function getCardBackImageUrl(card: ScryfallCard | { card_faces?: any[]; id?: string; scryfallId?: string }): string | undefined {
+const DOUBLE_FACED_LAYOUTS = new Set([
+  'transform',
+  'modal_dfc',
+  'reversible_card',
+  'double_faced_token',
+  'art_series',
+]);
+
+export function getCardBackImageUrl(
+  card: ScryfallCard | {
+    card_faces?: any[];
+    id?: string;
+    scryfallId?: string;
+    backImageUrl?: string;
+    back_image_url?: string;
+    layout?: string;
+    name?: string;
+  }
+): string | undefined {
   if (!card) return undefined;
 
-  if (card.card_faces && Array.isArray(card.card_faces) && card.card_faces.length > 1) {
-    const backFace = card.card_faces[1];
-    if (backFace.image_uris) {
+  const explicitBack = (card as any).backImageUrl || (card as any).back_image_url;
+  if (explicitBack && typeof explicitBack === 'string') {
+    return explicitBack;
+  }
+
+  const cardId = (card as any).scryfallId || card.id;
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const validUuid = cardId && uuidRegex.test(String(cardId).trim()) ? String(cardId).trim() : undefined;
+
+  const resolveFromFaces = (target: any, preferredUuid?: string): string | undefined => {
+    if (!target || !Array.isArray(target.card_faces) || target.card_faces.length < 2) {
+      return undefined;
+    }
+    const backFace = target.card_faces[1];
+    if (backFace?.image_uris) {
       return (
-        backFace.image_uris.large ||
         backFace.image_uris.normal ||
+        backFace.image_uris.large ||
         backFace.image_uris.small ||
         backFace.image_uris.art_crop
       );
     }
-    const cardId = card.id || (card as any).scryfallId;
-    if (cardId) {
-      return `https://api.scryfall.com/cards/${cardId}?format=image&face=back`;
+    const layout = String(target.layout || '').toLowerCase();
+    if (DOUBLE_FACED_LAYOUTS.has(layout)) {
+      const idToUse = preferredUuid || target.id || target.scryfallId;
+      if (idToUse && uuidRegex.test(String(idToUse).trim())) {
+        return `https://api.scryfall.com/cards/${String(idToUse).trim()}?format=image&face=back`;
+      }
+    }
+    return undefined;
+  };
+
+  const direct = resolveFromFaces(card, validUuid);
+  if (direct) return direct;
+
+  const layout = String((card as any).layout || '').toLowerCase();
+  if (DOUBLE_FACED_LAYOUTS.has(layout) && validUuid) {
+    return `https://api.scryfall.com/cards/${validUuid}?format=image&face=back`;
+  }
+
+  // Fallback: look up cached Scryfall metadata for saved DeckCards / CollectionCards
+  const cachedById = validUuid ? cardByIdCache.get(validUuid.toLowerCase()) : undefined;
+  if (cachedById) {
+    const fromIdCache = resolveFromFaces(cachedById, validUuid);
+    if (fromIdCache) return fromIdCache;
+  }
+
+  if (card.name && card.name.includes('//')) {
+    const cachedByName = getCardFromLocalCache(card.name);
+    if (cachedByName) {
+      const hasDfcLayout = DOUBLE_FACED_LAYOUTS.has(String(cachedByName.layout || '').toLowerCase());
+      const hasBackFaceImage = Boolean(cachedByName.card_faces?.[1]?.image_uris);
+      if (hasDfcLayout || hasBackFaceImage) {
+        if (validUuid && cachedByName.id && validUuid.toLowerCase() !== cachedByName.id.toLowerCase()) {
+          return `https://api.scryfall.com/cards/${validUuid}?format=image&face=back`;
+        }
+        const fromNameCache = resolveFromFaces(cachedByName, validUuid);
+        if (fromNameCache) return fromNameCache;
+      }
     }
   }
+
   return undefined;
 }
 

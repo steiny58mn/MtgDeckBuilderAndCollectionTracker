@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Utility for generating and printing high-readability MTG Physical Checklists.
  * Formatted for clean printing on standard paper (Letter / A4) or PDF export.
  * Supports 1, 2, 3, or 4 columns to optimize paper savings while preserving
@@ -9,7 +9,7 @@
  * preview and 1-click printing without browser print-preview lag.
  */
 
-import { jsPDF } from 'jspdf';
+import type { jsPDF } from 'jspdf';
 
 export interface ChecklistPrintDeckUsage {
   deckId?: string;
@@ -160,7 +160,7 @@ const drawFoilBadge = (doc: jsPDF, x: number, y: number, height: number, cols: n
   return badgeW;
 };
 
-export const generateChecklistPdf = (options: ChecklistPrintOptions): jsPDF => {
+export const generateChecklistPdf = async (options: ChecklistPrintOptions): Promise<jsPDF> => {
   const {
     title,
     subtitle = 'MTG Physical Card Verification & Gathering Checklist',
@@ -175,7 +175,8 @@ export const generateChecklistPdf = (options: ChecklistPrintOptions): jsPDF => {
     items = [],
   } = options;
 
-  const doc = new jsPDF({
+  const { jsPDF: JsPdfCtor } = await import('jspdf');
+  const doc = new JsPdfCtor({
     orientation: 'portrait',
     unit: 'pt',
     format: 'letter',
@@ -477,9 +478,9 @@ export const generateChecklistPdf = (options: ChecklistPrintOptions): jsPDF => {
  * Generate and open the PDF directly in a new browser tab or download it.
  * Bypasses slow browser print preview and displays instantly in the native PDF viewer.
  */
-export const printChecklistPdf = (options: ChecklistPrintOptions): boolean => {
+export const printChecklistPdf = async (options: ChecklistPrintOptions): Promise<boolean> => {
   try {
-    const doc = generateChecklistPdf(options);
+    const doc = await generateChecklistPdf(options);
     const pdfBlob = doc.output('blob');
     const pdfUrl = URL.createObjectURL(pdfBlob);
 
@@ -499,8 +500,8 @@ export const printChecklistPdf = (options: ChecklistPrintOptions): boolean => {
 /**
  * Download the checklist PDF directly to the user's filesystem.
  */
-export const downloadChecklistPdf = (options: ChecklistPrintOptions): void => {
-  const doc = generateChecklistPdf(options);
+export const downloadChecklistPdf = async (options: ChecklistPrintOptions): Promise<void> => {
+  const doc = await generateChecklistPdf(options);
   const filename = `${(options.deckName || options.binderName || 'Checklist').replace(/[^a-zA-Z0-9_-]/g, '_')}_Checklist.pdf`;
   doc.save(filename);
 };
@@ -1444,6 +1445,6 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
  * Defaults directly to instantaneous vector PDF generation in a new tab,
  * completely avoiding slow browser print-preview generation.
  */
-export const printChecklist = (options: ChecklistPrintOptions): boolean => {
+export const printChecklist = (options: ChecklistPrintOptions): Promise<boolean> => {
   return printChecklistPdf(options);
 };

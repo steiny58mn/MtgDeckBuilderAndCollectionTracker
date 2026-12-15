@@ -164,6 +164,8 @@ export interface Deck {
   binderId?: string; // Binder filter for ownership & missing cards checks ('all' or binder.id)
   mtgNexusEditThreadUrl?: string;
   mtgNexusEditThreadURL?: string;
+  isArchived?: boolean;
+  archivedAt?: number;
 }
 
 export type CardCondition = 'NM' | 'LP' | 'MP' | 'HP' | 'DMG';
@@ -202,6 +204,8 @@ export interface CollectionCard {
   colorIdentity?: string[];
   rarity: CardRarity;
   imageUrl?: string;
+  backImageUrl?: string;
+  layout?: string;
   acquiredPrice?: number;
   currentPriceUsd?: number;
   medianPriceUsd?: number;
