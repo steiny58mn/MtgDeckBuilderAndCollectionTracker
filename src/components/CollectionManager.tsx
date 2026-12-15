@@ -43,16 +43,18 @@ import {
   Pencil
 } from 'lucide-react';
 import { CollectionCard, Deck, CardCondition, ScryfallCard, Binder } from '../types/mtg';
-import { getCardNames, getCanonicalCardName } from '../utils/cardNameUtils';
+import { getCardNames, getCanonicalCardName, normalizeCardQuotes } from '../utils/cardNameUtils';
 import { DeckService } from '../services/deckService';
 import { handleCardImageError, getCardFromLocalCache } from '../services/api';
 import { scrollToTop } from '../utils/scrollUtils';
-import { getCardColorCategoryRank, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
+import { getCardColorCategoryRank, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
 import { combineCollectionCards } from '../utils/cardUtils';
 import { ScrollToTopButton } from './ScrollToTopButton';
 import { BinderSyncIndicator } from './BinderSyncIndicator';
 import { BinderCardTile } from './BinderCardTile';
+import { SetIcon } from './SetIcon';
+import { SetIconService } from '../services/setIconService';
 import {
   getCardMarketPrice,
   cardToScryfallCard,
@@ -670,11 +672,54 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       : (groupedCategories[selectedCategoryTab] || sortedCards);
   }, [selectedCategoryTab, sortedCards, groupedCategories]);
 
+  // Live decks subscription for showing which active decks use each binder card
+  const [allDecks, setAllDecks] = useState<Deck[]>(() => DeckService.getLocalDecks());
+  useEffect(() => {
+    setAllDecks(DeckService.getLocalDecks());
+    return DeckService.subscribeDecks((decks) => setAllDecks(decks));
+  }, []);
+
+  const crossDeckUsageMap = useMemo(() => buildCrossDeckUsageMap(allDecks), [allDecks]);
+
   // Progressive slicing for instant DOM rendering
   const visibleCards = useMemo(() => {
     if (viewMode === 'category-grid') return displayedCards;
     return displayedCards.slice(0, displayLimit);
   }, [displayedCards, displayLimit, viewMode]);
+
+  // Map deck usage strictly to the FIRST row for each canonical card name in the current list order,
+  // because decks track cards by name rather than specific printing/finish.
+  const listDeckUsageByCardId = useMemo(() => {
+    const result = new Map<string, { usage: CrossDeckUsage | null; isDuplicatePrinting: boolean }>();
+    if (viewMode !== 'table' && viewMode !== 'list') return result;
+
+    const seenNames = new Set<string>();
+    for (const card of visibleCards) {
+      const canonicalName = getCardNames(card).oracleName || card.name;
+      const cleanName = normalizeCardQuotes(
+        (typeof canonicalName === 'string' ? canonicalName : '')
+          .split(' // ')[0]
+          .replace(/\s*[\(\[].*?[\)\]]/g, '')
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!cleanName) {
+        result.set(card.id, { usage: null, isDuplicatePrinting: false });
+        continue;
+      }
+
+      if (seenNames.has(cleanName)) {
+        result.set(card.id, { usage: null, isDuplicatePrinting: true });
+        continue;
+      }
+
+      seenNames.add(cleanName);
+      const usage = crossDeckUsageMap.get(cleanName) || null;
+      result.set(card.id, { usage, isDuplicatePrinting: false });
+    }
+    return result;
+  }, [visibleCards, crossDeckUsageMap, viewMode]);
 
   // Infinite scroll intersection observer to seamlessly load subsequent chunks
   useEffect(() => {
@@ -1641,6 +1686,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                   <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
                                     {(() => {
                                       const setCode = (card.set || (card as any).set_code || (card as any).setCode || '').toUpperCase();
+                                      const setName = card.setName || card.set_name || SetIconService.getSetName(setCode) || '';
                                       const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';
                                       const versionText = setCode ? (collNum ? `${setCode} #${collNum}` : setCode) : (collNum ? `#${collNum}` : '');
                                       return versionText ? (
@@ -1651,10 +1697,16 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                               e.stopPropagation();
                                               onSelectCard(cardToScryfallCard(card));
                                             }}
-                                            className="uppercase font-mono italic text-[10px] text-slate-400 hover:text-violet-300 hover:underline cursor-pointer transition-colors"
-                                            title="Click to change edition or view all printings"
+                                            className="inline-flex items-center gap-1 uppercase font-mono italic text-[10px] text-slate-400 hover:text-violet-300 hover:underline cursor-pointer transition-colors"
+                                            title={setName ? `${setName} (${versionText}) — click to view printings` : 'Click to change edition or view all printings'}
                                           >
-                                            {versionText}
+                                            <SetIcon
+                                              setCode={setCode}
+                                              setName={setName}
+                                              rarity={card.rarity}
+                                              className="w-3.5 h-3.5"
+                                            />
+                                            <span>{versionText}</span>
                                           </button>
                                           <span>·</span>
                                         </>
@@ -1802,8 +1854,9 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 font-semibold uppercase text-[10px]">
                     <tr>
+                      <th className="py-2.5 pl-4 pr-2 w-24">Qty</th>
                       <th 
-                        className="py-2.5 px-4 cursor-pointer select-none hover:text-slate-200 transition-colors"
+                        className="py-2.5 px-3 cursor-pointer select-none hover:text-slate-200 transition-colors"
                         onClick={() => updateSortBy(sortBy === 'name' ? 'name-desc' : 'name')}
                         title="Click to sort by Card Name"
                       >
@@ -1814,8 +1867,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                         </div>
                       </th>
                       <th className="py-2.5 px-3">Set</th>
-                      <th className="py-2.5 px-3">Finish</th>
-                      <th className="py-2.5 px-3">Qty</th>
+                      <th className="py-2.5 px-3">Decks</th>
                       <th 
                         className="py-2.5 px-3 text-right cursor-pointer select-none hover:text-emerald-300 transition-colors"
                         onClick={() => updateSortBy(sortBy === 'price-desc' ? 'price-asc' : 'price-desc')}
@@ -1845,6 +1897,19 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       const priceInfo = getCardMarketPrice(card);
                       const unitPrice = priceInfo.price;
                       const lineTotal = unitPrice * card.quantity;
+                      const canFoil = cardCanBeFoil(card as any);
+                      const canNonfoil = cardCanBeNonfoil(card as any);
+                      const isFoilLocked = (!canFoil && !card.isFoil) || (!canNonfoil && card.isFoil);
+                      const foilBtnTitle = !canFoil
+                        ? 'This version is not available in foil'
+                        : !canNonfoil
+                          ? 'This version is only available in foil/etched'
+                          : card.isFoil
+                            ? 'Foil — click to convert to Regular'
+                            : 'Click to convert to Foil';
+                      const setCode = (card.set || (card as any).set_code || (card as any).setCode || '').toUpperCase();
+                      const setDisplayName = card.setName || card.set_name || SetIconService.getSetName(setCode) || '';
+                      const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';
 
                       return (
                         <tr 
@@ -1865,18 +1930,88 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                             onSelectCard(cardToScryfallCard(card));
                           }}
                         >
-                          <td className="py-2 px-4">
+                          {/* 1. Qty (First Column) */}
+                          <td className="py-2 pl-4 pr-2 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (card.quantity > 1) {
+                                    onUpdateCollectionCard({ ...card, quantity: card.quantity - 1 });
+                                  } else {
+                                    onDeleteCollectionCard(card.id);
+                                  }
+                                }}
+                                className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:text-slate-100 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                title="Decrease quantity"
+                                aria-label={`Decrease quantity of ${card.name}`}
+                              >
+                                <Minus className="w-2.5 h-2.5" />
+                              </button>
+                              <span className="min-w-[1.5rem] text-center font-bold text-slate-100 font-mono text-xs tabular-nums">
+                                {card.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateCollectionCard({ ...card, quantity: card.quantity + 1 })}
+                                className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:text-emerald-300 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                title="Increase quantity"
+                                aria-label={`Increase quantity of ${card.name}`}
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          </td>
+
+                          {/* 2. Card Name + Inline Foil Icon */}
+                          <td className="py-2 px-3">
                             {(() => {
                               const names = getCardNames(card);
                               return (
                                 <div className="flex flex-col min-w-0">
-                                  <div className="inline-flex items-center gap-2 max-w-full">
+                                  <div className="inline-flex items-center gap-1.5 max-w-full">
                                     <span
-                                      className="font-bold text-slate-200 group-hover/row:text-emerald-400 transition-colors truncate"
+                                      className={`font-bold transition-colors truncate ${
+                                        card.isFoil
+                                          ? 'text-fuchsia-200 group-hover/row:text-amber-200'
+                                          : 'text-slate-200 group-hover/row:text-emerald-400'
+                                      }`}
                                       title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : names.actualName}
                                     >
                                       {names.actualName}
                                     </span>
+                                    {card.isFoil ? (
+                                      <button
+                                        type="button"
+                                        disabled={isFoilLocked}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (!isFoilLocked) handleFoilClick(card);
+                                        }}
+                                        title={foilBtnTitle}
+                                        aria-label={`Foil finish for ${names.actualName}`}
+                                        className={`inline-flex items-center justify-center p-0.5 rounded bg-fuchsia-950/90 border border-amber-500/60 text-amber-300 shrink-0 transition-all ${
+                                          isFoilLocked
+                                            ? 'opacity-70 cursor-default'
+                                            : 'hover:bg-fuchsia-900 hover:border-amber-400 cursor-pointer active:scale-90'
+                                        }`}
+                                      >
+                                        <Sparkles className="w-3 h-3 text-amber-300" />
+                                      </button>
+                                    ) : canFoil ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleFoilClick(card);
+                                        }}
+                                        title={foilBtnTitle}
+                                        aria-label={`Convert ${names.actualName} to foil`}
+                                        className="inline-flex items-center justify-center p-0.5 rounded text-slate-600 hover:text-amber-300 hover:bg-slate-800 opacity-0 group-hover/row:opacity-100 focus:opacity-100 shrink-0 transition-all cursor-pointer active:scale-90"
+                                      >
+                                        <Sparkles className="w-3 h-3" />
+                                      </button>
+                                    ) : null}
                                     {(() => {
                                       const frontT = getCardFrontTypeLine(card);
                                       const rawType = (card.type_line || '').trim();
@@ -1902,57 +2037,75 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                               );
                             })()}
                           </td>
-                          <td className="py-2 px-3">
-                            <span className="font-mono uppercase text-slate-300 font-semibold">{card.set}</span>
-                            <span className="text-slate-500 block text-[10px] truncate max-w-[120px]">{card.setName}</span>
-                          </td>
-                          <td className="py-2 px-3">
-                            {(() => {
-                              const canFoil = cardCanBeFoil(card as any);
-                              const canNonfoil = cardCanBeNonfoil(card as any);
-                              const isLocked = (!canFoil && !card.isFoil) || (!canNonfoil && card.isFoil);
-                              const btnTitle = !canFoil
-                                ? "This version is not available in foil"
-                                : !canNonfoil
-                                  ? "This version is only available in foil/etched"
-                                  : card.isFoil
-                                    ? "Click to change to Non-foil"
-                                    : "Click to change to Foil";
 
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={isLocked}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (!isLocked) handleFoilClick(card);
-                                  }}
-                                  title={btnTitle}
-                                  className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition-all border ${
-                                    isLocked
-                                      ? "opacity-60 cursor-not-allowed " + (card.isFoil ? "bg-fuchsia-950/80 border-amber-600/70 text-fuchsia-300" : "bg-slate-900 border-slate-800 text-slate-500")
-                                      : card.isFoil
-                                        ? "bg-fuchsia-950/80 hover:bg-fuchsia-900 border-amber-600/70 text-fuchsia-300 hover:text-white shadow-xs cursor-pointer active:scale-95"
-                                        : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer active:scale-95"
-                                  }`}
-                                >
-                                  {card.isFoil ? (
-                                    <>
-                                      <Sparkles className="w-3 h-3 text-amber-300" />
-                                      <span>Foil</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                                      <span>Regular</span>
-                                    </>
-                                  )}
-                                </button>
-                              );
+                          {/* 3. Set with Official Set Icon */}
+                          <td className="py-2 px-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <SetIcon
+                                setCode={setCode}
+                                setName={setDisplayName}
+                                rarity={card.rarity}
+                                className="w-4 h-4 sm:w-[18px] sm:h-[18px]"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-slate-200 font-medium truncate max-w-[160px]" title={setDisplayName || setCode}>
+                                    {setDisplayName || setCode}
+                                  </span>
+                                </div>
+                                <span className="font-mono uppercase text-slate-500 block text-[10px]">
+                                  {setCode}{collNum ? ` #${collNum}` : ''}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* 4. Decks (shown once on the first printing row for each card name) */}
+                          <td className="py-2 px-3 max-w-[240px]">
+                            {(() => {
+                              const entry = listDeckUsageByCardId.get(card.id);
+                              const usage = entry?.usage;
+                              if (usage && usage.decks.length > 0) {
+                                const visibleDecks = usage.decks.slice(0, 3);
+                                const remainingCount = usage.decks.length - visibleDecks.length;
+                                const fullTooltip = `In ${usage.decks.length} active deck${usage.decks.length === 1 ? '' : 's'}: ${usage.decks
+                                  .map((d) => (d.quantity > 1 ? `${d.deckName} (${d.quantity}×)` : d.deckName))
+                                  .join(', ')}`;
+                                return (
+                                  <div
+                                    className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug"
+                                    title={fullTooltip}
+                                  >
+                                    {visibleDecks.map((d, idx) => (
+                                      <span key={d.deckId} className="inline-flex items-center text-violet-300 font-medium">
+                                        <span className="truncate max-w-[160px]">{d.deckName}</span>
+                                        {d.quantity > 1 && (
+                                          <span className="ml-0.5 text-[10px] font-mono text-violet-400/80">
+                                            ({d.quantity}×)
+                                          </span>
+                                        )}
+                                        {(idx < visibleDecks.length - 1 || remainingCount > 0) && (
+                                          <span className="text-slate-600 ml-0.5">,</span>
+                                        )}
+                                      </span>
+                                    ))}
+                                    {remainingCount > 0 && (
+                                      <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                                        +{remainingCount} more
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              if (entry?.isDuplicatePrinting) {
+                                return null;
+                              }
+                              return <span className="text-slate-700 select-none">—</span>;
                             })()}
                           </td>
-                          <td className="py-2 px-3 font-bold text-slate-100 font-mono text-xs">{card.quantity}</td>
-                          <td className="py-2 px-3 text-right font-mono text-xs">
+
+                          {/* 5. Market Price */}
+                          <td className="py-2 px-3 text-right font-mono text-xs tabular-nums">
                             <div className="flex items-center justify-end gap-1.5">
                               <span className="font-medium text-slate-200">
                                 ${(Number(unitPrice) || 0).toFixed(2)}
@@ -1967,9 +2120,13 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                               )}
                             </div>
                           </td>
-                          <td className="py-2 px-3 text-right font-bold text-emerald-400 font-mono text-xs">
+
+                          {/* 5. Total Value */}
+                          <td className="py-2 px-3 text-right font-bold text-emerald-400 font-mono text-xs tabular-nums">
                             ${(Number(lineTotal) || 0).toFixed(2)}
                           </td>
+
+                          {/* 6. Actions */}
                           <td className="py-2 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-center gap-1">
                               {activeDeck && (

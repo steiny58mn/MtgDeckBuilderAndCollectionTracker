@@ -11,6 +11,7 @@ import {
   cardToScryfallCard,
 } from '../utils/collectionCardUtils';
 import { CardFlipOverlayButton } from './CardFlipOverlayButton';
+import { SetIcon } from './SetIcon';
 
 export interface BinderCardTileProps {
   card: CollectionCard;
@@ -179,10 +180,16 @@ const BinderCardTileInner: React.FC<BinderCardTileProps> = ({
                   e.stopPropagation();
                   onSelectCard(cardToScryfallCard(card));
                 }}
-                className="uppercase font-mono italic text-[10px] text-slate-400 hover:text-violet-300 hover:underline cursor-pointer block text-left mt-0.5"
+                className="inline-flex items-center gap-1 uppercase font-mono italic text-[10px] text-slate-400 hover:text-violet-300 hover:underline cursor-pointer text-left mt-0.5"
                 title="Click to change edition or view all printings"
               >
-                {versionText}
+                <SetIcon
+                  setCode={setCode}
+                  setName={card.setName || card.set_name}
+                  rarity={card.rarity}
+                  className="w-3.5 h-3.5"
+                />
+                <span>{versionText}</span>
               </button>
             )}
           </div>
