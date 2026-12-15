@@ -28,13 +28,34 @@ import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
 import { getCardNames } from './utils/cardNameUtils';
 
-const DeckBuilder = lazy(() => import('./components/DeckBuilder').then((m) => ({ default: m.DeckBuilder })));
-const CollectionManager = lazy(() => import('./components/CollectionManager').then((m) => ({ default: m.CollectionManager })));
-const CardSearchView = lazy(() => import('./components/CardSearchView').then((m) => ({ default: m.CardSearchView })));
-const CardDetailModal = lazy(() => import('./components/CardDetailModal').then((m) => ({ default: m.CardDetailModal })));
-const CardScannerModal = lazy(() => import('./components/CardScannerModal').then((m) => ({ default: m.CardScannerModal })));
-const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
-const LoginPage = lazy(() => import('./components/LoginPage').then((m) => ({ default: m.LoginPage })));
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  retries = 3,
+  delayMs = 500
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await factory();
+      } catch (err) {
+        lastError = err;
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  });
+}
+
+const DeckBuilder = lazyWithRetry(() => import('./components/DeckBuilder').then((m) => ({ default: m.DeckBuilder })));
+const CollectionManager = lazyWithRetry(() => import('./components/CollectionManager').then((m) => ({ default: m.CollectionManager })));
+const CardSearchView = lazyWithRetry(() => import('./components/CardSearchView').then((m) => ({ default: m.CardSearchView })));
+const CardDetailModal = lazyWithRetry(() => import('./components/CardDetailModal').then((m) => ({ default: m.CardDetailModal })));
+const CardScannerModal = lazyWithRetry(() => import('./components/CardScannerModal').then((m) => ({ default: m.CardScannerModal })));
+const AuthModal = lazyWithRetry(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const LoginPage = lazyWithRetry(() => import('./components/LoginPage').then((m) => ({ default: m.LoginPage })));
 
 const ViewLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading view…' }) => (
   <div className="flex flex-col items-center justify-center py-24 text-slate-400">
