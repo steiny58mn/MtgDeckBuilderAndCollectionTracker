@@ -2110,6 +2110,13 @@ export class DeckService {
   private static unsavedListeners: Set<(unsavedIds: Set<string>) => void> = new Set();
   private static lastSavedDecks: Map<string, Deck> = new Map();
 
+  private static cachedFlatCollection: CollectionCard[] | null = null;
+  private static bindersCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private static binderRemoteSaveTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private static binderRemoteSaveInFlight: Set<string> = new Set();
+  private static binderRemoteSaveQueued: Set<string> = new Set();
+  private static hasUnloadFlushListener = false;
+
   private static setBindersLoading(loading: boolean) {
     if (this.bindersLoading === loading) return;
     this.bindersLoading = loading;
@@ -2189,10 +2196,54 @@ export class DeckService {
 
   public static persistBindersToCache(binders: Binder[]) {
     if (typeof window === 'undefined') return;
+    if (this.bindersCachePersistTimer) {
+      clearTimeout(this.bindersCachePersistTimer);
+      this.bindersCachePersistTimer = null;
+    }
     try {
       const key = this.getCacheKey('binders');
       localStorage.setItem(key, JSON.stringify(binders));
     } catch {}
+  }
+
+  private static scheduleBindersCachePersist(delayMs: number = 350) {
+    if (typeof window === 'undefined') return;
+    this.ensureUnloadFlushListener();
+    if (this.bindersCachePersistTimer) {
+      clearTimeout(this.bindersCachePersistTimer);
+    }
+    this.bindersCachePersistTimer = setTimeout(() => {
+      this.bindersCachePersistTimer = null;
+      this.persistBindersToCache(this.inMemoryBinders);
+    }, delayMs);
+  }
+
+  private static ensureUnloadFlushListener() {
+    if (this.hasUnloadFlushListener || typeof window === 'undefined') return;
+    this.hasUnloadFlushListener = true;
+    const flushAll = () => {
+      if (this.bindersCachePersistTimer) {
+        clearTimeout(this.bindersCachePersistTimer);
+        this.bindersCachePersistTimer = null;
+        this.persistBindersToCache(this.inMemoryBinders);
+      }
+      if (this.binderRemoteSaveTimers.size > 0) {
+        const pendingIds = Array.from(this.binderRemoteSaveTimers.keys());
+        for (const id of pendingIds) {
+          const timer = this.binderRemoteSaveTimers.get(id);
+          if (timer) clearTimeout(timer);
+          this.binderRemoteSaveTimers.delete(id);
+          void this.flushRemoteBinderSave(id);
+        }
+      }
+    };
+    window.addEventListener('pagehide', flushAll);
+    window.addEventListener('beforeunload', flushAll);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushAll();
+      }
+    });
   }
 
   static onSyncStatusChange(callback: (status: SyncStatus, error?: string) => void): () => void {
@@ -2202,6 +2253,7 @@ export class DeckService {
   }
 
   private static setStatus(status: SyncStatus, error?: string) {
+    if (this.currentStatus === status && !error) return;
     this.currentStatus = status;
     this.statusListeners.forEach((fn) => fn(status, error));
   }
@@ -2211,13 +2263,24 @@ export class DeckService {
   }
 
   /**
-   * Helper to derive flat collection from all binders
+   * Helper to derive flat collection from all binders without unnecessary object cloning
    */
   private static getCollectionFromBinders(binders: Binder[]): CollectionCard[] {
-    return binders.flatMap((b) => (b.cards || []).map((c) => ({
-      ...c,
-      binderId: c.binderId || b.id,
-    })));
+    const result: CollectionCard[] = [];
+    for (let i = 0; i < binders.length; i++) {
+      const b = binders[i];
+      const cards = b.cards;
+      if (!cards || cards.length === 0) continue;
+      for (let j = 0; j < cards.length; j++) {
+        const c = cards[j];
+        if (c.binderId) {
+          result.push(c);
+        } else {
+          result.push({ ...c, binderId: b.id });
+        }
+      }
+    }
+    return result;
   }
 
   private static notifyDecks() {
@@ -2228,9 +2291,10 @@ export class DeckService {
 
   private static notifyBinders() {
     this.inMemoryBinders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
-    console.log(`[DeckService] 📢 Notifying ${this.binderListeners.size} binder listener(s) with ${this.inMemoryBinders.length} binder(s).`);
-    this.binderListeners.forEach((cb) => cb([...this.inMemoryBinders]));
-    const col = this.getCollectionFromBinders(this.inMemoryBinders);
+    this.cachedFlatCollection = this.getCollectionFromBinders(this.inMemoryBinders);
+    const bindersSnapshot = [...this.inMemoryBinders];
+    this.binderListeners.forEach((cb) => cb(bindersSnapshot));
+    const col = this.cachedFlatCollection;
     this.colListeners.forEach((cb) => cb(col));
   }
 
@@ -2456,7 +2520,10 @@ export class DeckService {
   }
 
   static getLocalCollection(): CollectionCard[] {
-    return this.getCollectionFromBinders(this.inMemoryBinders);
+    if (!this.cachedFlatCollection) {
+      this.cachedFlatCollection = this.getCollectionFromBinders(this.inMemoryBinders);
+    }
+    return this.cachedFlatCollection;
   }
 
   /**
@@ -2694,9 +2761,51 @@ export class DeckService {
   }
 
   /**
-   * Save or update a Binder on the remote server
+   * Flush a serialized remote save for a single binder ID using its latest in-memory state.
+   * Ensures rapid edits never race out-of-order on the backend.
    */
-  static async saveBinder(binder: Binder): Promise<void> {
+  private static async flushRemoteBinderSave(binderId: string): Promise<void> {
+    if (this.binderRemoteSaveInFlight.has(binderId)) {
+      this.binderRemoteSaveQueued.add(binderId);
+      return;
+    }
+
+    this.binderRemoteSaveInFlight.add(binderId);
+    try {
+      let lastOk = true;
+      // Loop in case additional edits arrived while the previous HTTP request was in flight
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        this.binderRemoteSaveQueued.delete(binderId);
+        const latestBinder = this.inMemoryBinders.find((b) => b.id === binderId);
+        if (!latestBinder) break;
+
+        this.setStatus('syncing');
+        lastOk = await saveRemoteBinder(latestBinder);
+
+        if (!this.binderRemoteSaveQueued.has(binderId)) {
+          break;
+        }
+      }
+
+      if (this.binderRemoteSaveInFlight.size <= 1 && this.binderRemoteSaveTimers.size === 0) {
+        this.setStatus(lastOk ? 'synced' : 'offline');
+      }
+    } finally {
+      this.binderRemoteSaveInFlight.delete(binderId);
+      if (this.binderRemoteSaveQueued.has(binderId)) {
+        this.binderRemoteSaveQueued.delete(binderId);
+        void this.flushRemoteBinderSave(binderId);
+      }
+    }
+  }
+
+  /**
+   * Save or update a Binder on the remote server.
+   * Updates in-memory state and notifies UI listeners immediately before any
+   * JSON serialization, cache write, or network request.
+   */
+  static async saveBinder(binder: Binder, options?: { debounceMs?: number }): Promise<void> {
     const updated: Binder = {
       ...binder,
       cards: binder.cards || [],
@@ -2709,16 +2818,31 @@ export class DeckService {
     } else {
       this.inMemoryBinders.unshift(updated);
     }
-    this.persistBindersToCache(this.inMemoryBinders);
+
+    // Notify UI first so clicks paint on the very next frame
     this.notifyBinders();
 
-    this.setStatus('syncing');
-    const ok = await saveRemoteBinder(updated);
-    if (ok) {
-      this.setStatus('synced');
-    } else {
-      this.setStatus('offline');
+    // Defer localStorage JSON serialization off the click frame
+    this.scheduleBindersCachePersist();
+
+    const debounceMs = options?.debounceMs ?? 0;
+    const existingTimer = this.binderRemoteSaveTimers.get(updated.id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.binderRemoteSaveTimers.delete(updated.id);
     }
+
+    if (debounceMs > 0) {
+      this.ensureUnloadFlushListener();
+      const timer = setTimeout(() => {
+        this.binderRemoteSaveTimers.delete(updated.id);
+        void this.flushRemoteBinderSave(updated.id);
+      }, debounceMs);
+      this.binderRemoteSaveTimers.set(updated.id, timer);
+      return;
+    }
+
+    await this.flushRemoteBinderSave(updated.id);
   }
 
   /**
@@ -2741,9 +2865,16 @@ export class DeckService {
    * Delete a binder from the remote server
    */
   static async deleteBinder(binderId: string): Promise<void> {
+    const pendingTimer = this.binderRemoteSaveTimers.get(binderId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.binderRemoteSaveTimers.delete(binderId);
+    }
+    this.binderRemoteSaveQueued.delete(binderId);
+
     this.inMemoryBinders = this.inMemoryBinders.filter((b) => b.id !== binderId);
-    this.persistBindersToCache(this.inMemoryBinders);
     this.notifyBinders();
+    this.scheduleBindersCachePersist(0);
 
     this.setStatus('syncing');
     const ok = await deleteRemoteBinder(binderId);
@@ -2757,34 +2888,56 @@ export class DeckService {
   /**
    * Add or update a card inside its binder
    */
-  static async saveCollectionCard(card: CollectionCard): Promise<void> {
-    const rawId = card.scryfallId || card.id;
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const validUuid = (rawId && uuidRegex.test(rawId)) ? rawId.toLowerCase() : undefined;
-    const cachedById = validUuid ? cardByIdCache.get(validUuid) : null;
-    const cachedByName = getCardFromLocalCache(card.name);
-    const cached = cachedById || cachedByName;
-    const isBasic = isBasicLandName(card.name);
+  static async saveCollectionCard(card: CollectionCard, options?: { debounceMs?: number }): Promise<void> {
+    let safeCard: CollectionCard;
+    const hasCoreMetadata = Boolean((card.type_line || card.typeLine) && Array.isArray(card.colors));
+    if (hasCoreMetadata) {
+      const typeLine = card.type_line || card.typeLine || '';
+      const manaCost = card.mana_cost || card.manaCost || '';
+      const colors = card.colors || [];
+      const colorIdentity = (card.color_identity && card.color_identity.length > 0)
+        ? card.color_identity
+        : (card.colorIdentity || colors);
+      safeCard = {
+        ...card,
+        type_line: typeLine,
+        typeLine,
+        mana_cost: manaCost,
+        manaCost,
+        colors,
+        color_identity: colorIdentity,
+        colorIdentity,
+        cmc: card.cmc ?? 0,
+      };
+    } else {
+      const rawId = card.scryfallId || card.id;
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const validUuid = (rawId && uuidRegex.test(rawId)) ? rawId.toLowerCase() : undefined;
+      const cachedById = validUuid ? cardByIdCache.get(validUuid) : null;
+      const cachedByName = getCardFromLocalCache(card.name);
+      const cached = cachedById || cachedByName;
+      const isBasic = isBasicLandName(card.name);
 
-    const typeLine = card.type_line || card.typeLine || cached?.type_line || (isBasic ? 'Basic Land' : '');
-    const manaCost = card.mana_cost || card.manaCost || cached?.mana_cost || '';
-    const rawColors = (card.colors && card.colors.length > 0) ? card.colors : (cached?.colors || []);
-    const colors = rawColors.length > 0 ? rawColors : getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost });
-    const colorIdentity = (card.color_identity && card.color_identity.length > 0) ? card.color_identity : (cached?.color_identity || colors);
+      const typeLine = card.type_line || card.typeLine || cached?.type_line || (isBasic ? 'Basic Land' : '');
+      const manaCost = card.mana_cost || card.manaCost || cached?.mana_cost || '';
+      const rawColors = (card.colors && card.colors.length > 0) ? card.colors : (cached?.colors || []);
+      const colors = rawColors.length > 0 ? rawColors : getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost });
+      const colorIdentity = (card.color_identity && card.color_identity.length > 0) ? card.color_identity : (cached?.color_identity || colors);
 
-    const safeCard: CollectionCard = {
-      ...card,
-      type_line: typeLine || card.type_line || '',
-      typeLine: typeLine || card.typeLine || '',
-      mana_cost: manaCost || card.mana_cost || '',
-      manaCost: manaCost || card.manaCost || '',
-      colors,
-      color_identity: colorIdentity,
-      colorIdentity,
-      cmc: card.cmc ?? cached?.cmc ?? 0,
-      oracle_text: card.oracle_text || cached?.oracle_text || card.oracleText || '',
-      oracleText: card.oracle_text || cached?.oracle_text || card.oracleText || '',
-    };
+      safeCard = {
+        ...card,
+        type_line: typeLine || card.type_line || '',
+        typeLine: typeLine || card.typeLine || '',
+        mana_cost: manaCost || card.mana_cost || '',
+        manaCost: manaCost || card.manaCost || '',
+        colors,
+        color_identity: colorIdentity,
+        colorIdentity,
+        cmc: card.cmc ?? cached?.cmc ?? 0,
+        oracle_text: card.oracle_text || cached?.oracle_text || card.oracleText || '',
+        oracleText: card.oracle_text || cached?.oracle_text || card.oracleText || '',
+      };
+    }
 
     let targetBinder = this.inMemoryBinders.find((b) => b.id === (card.binderId || 'binder-main'));
     if (!targetBinder) {
@@ -2806,11 +2959,11 @@ export class DeckService {
     const updatedBinder: Binder = {
       ...targetBinder,
       cards: currentCards,
-      cardCount: currentCards.reduce((acc, c) => acc + c.quantity, 0),
+      cardCount: currentCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
-    await this.saveBinder(updatedBinder);
+    await this.saveBinder(updatedBinder, options);
   }
 
   /**
@@ -3284,7 +3437,7 @@ export class DeckService {
     const run = (async () => {
       try {
         const hydrated = await this.hydrateDeckHistory(deckId, existingItems);
-        if (hydrated.length <= 1) {
+        if (hydrated.length === 0) {
           this.inMemoryDeckHistory.set(deckId, hydrated);
           return { history: hydrated, removedCount: 0 };
         }
@@ -3293,14 +3446,19 @@ export class DeckService {
         const chronological = [...hydrated].reverse();
         const seenSignatures = new Map<string, string>();
         const duplicateIds: string[] = [];
+        const survivingChronological: DeckHistoryItem[] = [];
 
         for (const item of chronological) {
           const hId = item.id || item.historyId;
-          if (!hId) continue;
+          if (!hId) {
+            survivingChronological.push(item);
+            continue;
+          }
 
           // Safety guard: never treat a snapshot as duplicate if its cards failed to load
           const expectedCount = item.cardCount ?? item.totalCards ?? 0;
           if ((!Array.isArray(item.cards) || item.cards.length === 0) && expectedCount > 0) {
+            survivingChronological.push(item);
             continue;
           }
 
@@ -3309,6 +3467,36 @@ export class DeckService {
             duplicateIds.push(hId);
           } else {
             seenSignatures.set(signature, hId);
+            survivingChronological.push(item);
+          }
+        }
+
+        // Also prune the newest surviving snapshot if its playable card list is identical to the
+        // currently saved deck (history should only hold prior versions, not a copy of Current Version).
+        const savedDeck =
+          this.lastSavedDecks.get(deckId) ||
+          (!this.hasUnsavedChanges(deckId) ? this.inMemoryDecks.find((d) => d.id === deckId) : undefined);
+
+        if (
+          savedDeck &&
+          Array.isArray(savedDeck.cards) &&
+          savedDeck.cards.length > 0 &&
+          survivingChronological.length > 0
+        ) {
+          const currentSavedSig = getDeckCardListSignature(savedDeck.cards);
+          const newestSurviving = survivingChronological[survivingChronological.length - 1];
+          const newestId = newestSurviving?.id || newestSurviving?.historyId;
+          const expectedCount = newestSurviving?.cardCount ?? newestSurviving?.totalCards ?? 0;
+          const hasLoadedCards =
+            Array.isArray(newestSurviving?.cards) &&
+            (newestSurviving.cards.length > 0 || expectedCount === 0);
+
+          if (
+            newestId &&
+            hasLoadedCards &&
+            getDeckCardListSignature(newestSurviving.cards) === currentSavedSig
+          ) {
+            duplicateIds.push(newestId);
           }
         }
 
@@ -3516,6 +3704,14 @@ export class DeckService {
    */
   public static clearUserData(): void {
     console.log('[DeckService] 🧹 Clearing user data on logout.');
+    if (this.bindersCachePersistTimer) {
+      clearTimeout(this.bindersCachePersistTimer);
+      this.bindersCachePersistTimer = null;
+    }
+    this.binderRemoteSaveTimers.forEach((timer) => clearTimeout(timer));
+    this.binderRemoteSaveTimers.clear();
+    this.binderRemoteSaveQueued.clear();
+    this.cachedFlatCollection = null;
     try {
       localStorage.removeItem(this.getCacheKey('decks'));
       localStorage.removeItem(this.getCacheKey('binders'));

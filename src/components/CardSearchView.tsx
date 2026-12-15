@@ -4,6 +4,7 @@ import {
   Filter, 
   Sparkles, 
   Plus, 
+  Minus,
   ExternalLink, 
   ArrowUpDown, 
   Loader2, 
@@ -29,7 +30,7 @@ import {
 import { ScryfallCard, Deck, MTGFormat, CardRarity, DeckCategory, CardCondition, Binder, DeckCard, CollectionCard } from '../types/mtg';
 import { DeckService } from '../services/deckService';
 import { searchCards, getAutocomplete, getCardImageUrl, getCardBackImageUrl, SearchResult, fetchAvailablePartnersFromApi, handleCardImageError } from '../services/api';
-import { filterPaperCardsOnly, getBinderPrintingCounts } from '../utils/cardUtils';
+import { filterPaperCardsOnly, buildBinderPrintingCountIndex, lookupBinderPrintingCounts } from '../utils/cardUtils';
 import { getCommanderData } from '../services/edhrec';
 import { getTcgplayerMarketPrice, formatTcgplayerPrice } from '../utils/priceUtils';
 import { ManaCostBadge } from './ManaCostBadge';
@@ -63,7 +64,9 @@ interface CardSearchViewProps {
   onCreateBinder?: (name: string, description?: string) => void;
   onSelectCard: (card: ScryfallCard) => void;
   onQuickAddToDeck?: (card: ScryfallCard, category: DeckCategory, isFoil?: boolean) => void;
+  onQuickRemoveFromDeck?: (card: ScryfallCard, category: DeckCategory) => void;
   onQuickAddToCollection?: (card: ScryfallCard, isFoil?: boolean) => void;
+  onQuickRemoveFromCollection?: (card: ScryfallCard, isFoil?: boolean) => void;
   onReturnToDeck?: () => void;
   onReturnToBinder?: () => void;
   initialTargetCategory?: DeckCategory;
@@ -124,7 +127,9 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   onCreateBinder,
   onSelectCard,
   onQuickAddToDeck,
+  onQuickRemoveFromDeck,
   onQuickAddToCollection,
+  onQuickRemoveFromCollection,
   onReturnToDeck,
   onReturnToBinder,
   initialTargetCategory = 'main',
@@ -482,22 +487,43 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
     setSearchTerm('');
   };
 
+  // Precompute O(1) deck copy counts by normalized front-face name
+  const deckCountsIndex = useMemo(() => {
+    const map = new Map<string, { total: number; main: number; sideboard: number; maybeboard: number; commander: number }>();
+    if (!activeDeck || !Array.isArray(activeDeck.cards)) return map;
+    for (let i = 0; i < activeDeck.cards.length; i++) {
+      const c = activeDeck.cards[i];
+      if (!c) continue;
+      const cleanName = c.name.split(' // ')[0].trim().toLowerCase();
+      let entry = map.get(cleanName);
+      if (!entry) {
+        entry = { total: 0, main: 0, sideboard: 0, maybeboard: 0, commander: 0 };
+        map.set(cleanName, entry);
+      }
+      const qty = c.quantity || 1;
+      entry.total += qty;
+      if (c.category === 'main') entry.main += qty;
+      else if (c.category === 'sideboard') entry.sideboard += qty;
+      else if (c.category === 'maybeboard') entry.maybeboard += qty;
+      else if (c.category === 'commander') entry.commander += qty;
+    }
+    return map;
+  }, [activeDeck?.cards]);
+
   // Helper to get count of copies of card currently in active deck (across all categories: main, sideboard, maybeboard, commander)
   const getDeckCopies = (card: ScryfallCard): number => {
     if (!activeDeck) return 0;
     const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
-    return activeDeck.cards
-      .filter((c) => c.name.split(' // ')[0].trim().toLowerCase() === cleanName)
-      .reduce((sum, c) => sum + c.quantity, 0);
+    return deckCountsIndex.get(cleanName)?.total || 0;
   };
 
   // Helper to get count of copies of card in a specific category
   const getDeckCopiesByCategory = (card: ScryfallCard, category: DeckCategory): number => {
     if (!activeDeck) return 0;
     const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
-    return activeDeck.cards
-      .filter((c) => c.category === category && c.name.split(' // ')[0].trim().toLowerCase() === cleanName)
-      .reduce((sum, c) => sum + c.quantity, 0);
+    const entry = deckCountsIndex.get(cleanName);
+    if (!entry) return 0;
+    return entry[category] || 0;
   };
 
   // Helper to determine format limit (1 for singleton/commander, 4 for other formats, 999 for basic lands/unlimited)
@@ -517,8 +543,10 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   const [collectionCards, setCollectionCards] = useState<CollectionCard[]>(() => DeckService.getLocalCollection());
 
   useEffect(() => {
+    if (!isActive) return;
+    setCollectionCards(DeckService.getLocalCollection());
     return DeckService.subscribeCollection((cards) => setCollectionCards(cards));
-  }, []);
+  }, [isActive]);
 
   // Shortcut key (/ or Ctrl+K / Cmd+K) when adding cards to focus & highlight search bar text
   useEffect(() => {
@@ -556,15 +584,25 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
 
   const [deckFoilOverrides, setDeckFoilOverrides] = useState<Record<string, boolean>>({});
 
+  const targetBinderId = activeBinder?.id || (binders && binders[0]?.id) || 'binder-main';
+  const binderCountsIndex = useMemo(
+    () => buildBinderPrintingCountIndex(collectionCards, targetBinderId),
+    [collectionCards, targetBinderId]
+  );
+
   const getBinderCopies = (card: ScryfallCard): { total: number; normal: number; foil: number } => {
-    const targetBinderId = activeBinder?.id || (binders && binders[0]?.id) || 'binder-main';
-    const counts = getBinderPrintingCounts(collectionCards, targetBinderId, card);
+    const counts = lookupBinderPrintingCounts(binderCountsIndex, card);
     return { total: counts.total, normal: counts.nonFoil, foil: counts.foil };
   };
 
   const handleQuickAddBinder = (card: ScryfallCard, isFoil: boolean) => {
     if (!onQuickAddToCollection) return;
     onQuickAddToCollection(card, isFoil);
+  };
+
+  const handleQuickRemoveBinder = (card: ScryfallCard, isFoil: boolean) => {
+    if (!onQuickRemoveFromCollection) return;
+    onQuickRemoveFromCollection(card, isFoil);
   };
 
   
@@ -2811,62 +2849,155 @@ const displayedCards = useMemo(() => {
                               </div>
 
                               <div className="flex items-center gap-1 w-full">
-                              <button
-                                type="button"
-                                onClick={() => onQuickAddToDeck(card, 'main', cardFoilSetting)}
-                                disabled={isAtLimit}
-                                className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
-                                  isAtLimit
-                                    ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
-                                    : initialTargetCategory === 'main'
-                                      ? 'bg-violet-600/30 border border-violet-500/60 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer shadow-sm active:scale-95'
-                                      : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
-                                }`}
-                                title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Mainboard${mainCopies > 0 ? ` (Currently: ${mainCopies})` : ''}`}
-                              >
-                                <Layers className="w-3.5 h-3.5 shrink-0" />
-                                {mainCopies > 0 && (
-                                  <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({mainCopies})</span>
-                                )}
-                              </button>
+                              {/* Mainboard Add / Decrement */}
+                              {mainCopies > 0 && onQuickRemoveFromDeck ? (
+                                <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-violet-500/40 shadow-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickRemoveFromDeck(card, 'main')}
+                                    className="px-1.5 py-1.5 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+                                    title={`Remove 1 copy from Mainboard (Currently: ${mainCopies})`}
+                                    aria-label={`Remove 1 ${card.name} from Mainboard`}
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickAddToDeck(card, 'main', cardFoilSetting)}
+                                    disabled={isAtLimit}
+                                    className={`flex-1 flex items-center justify-center gap-0.5 py-1.5 px-1 text-xs font-bold transition-all min-w-0 ${
+                                      isAtLimit
+                                        ? 'bg-slate-900 text-slate-500 opacity-60 cursor-not-allowed'
+                                        : initialTargetCategory === 'main'
+                                          ? 'bg-violet-600/30 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer active:scale-95'
+                                          : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 cursor-pointer active:scale-95'
+                                    }`}
+                                    title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Mainboard (Currently: ${mainCopies})`}
+                                  >
+                                    <Layers className="w-3 h-3 shrink-0" />
+                                    <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({mainCopies})</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onQuickAddToDeck(card, 'main', cardFoilSetting)}
+                                  disabled={isAtLimit}
+                                  className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                                    isAtLimit
+                                      ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                                      : initialTargetCategory === 'main'
+                                        ? 'bg-violet-600/30 border border-violet-500/60 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer shadow-sm active:scale-95'
+                                        : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
+                                  }`}
+                                  title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Mainboard${mainCopies > 0 ? ` (Currently: ${mainCopies})` : ''}`}
+                                >
+                                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                                  {mainCopies > 0 && (
+                                    <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({mainCopies})</span>
+                                  )}
+                                </button>
+                              )}
 
-                              <button
-                                type="button"
-                                onClick={() => onQuickAddToDeck(card, 'sideboard', cardFoilSetting)}
-                                disabled={isAtLimit}
-                                className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
-                                  isAtLimit
-                                    ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
-                                    : initialTargetCategory === 'sideboard'
-                                      ? 'bg-sky-600/30 border border-sky-500/60 hover:bg-sky-500 hover:text-white text-sky-200 cursor-pointer shadow-sm active:scale-95'
-                                      : 'bg-slate-800 hover:bg-sky-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
-                                }`}
-                                title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Sideboard${sideCopies > 0 ? ` (Currently: ${sideCopies})` : ''}`}
-                              >
-                                <Shield className="w-3.5 h-3.5 shrink-0" />
-                                {sideCopies > 0 && (
-                                  <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({sideCopies})</span>
-                                )}
-                              </button>
+                              {/* Sideboard Add / Decrement */}
+                              {sideCopies > 0 && onQuickRemoveFromDeck ? (
+                                <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-sky-500/40 shadow-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickRemoveFromDeck(card, 'sideboard')}
+                                    className="px-1.5 py-1.5 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+                                    title={`Remove 1 copy from Sideboard (Currently: ${sideCopies})`}
+                                    aria-label={`Remove 1 ${card.name} from Sideboard`}
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickAddToDeck(card, 'sideboard', cardFoilSetting)}
+                                    disabled={isAtLimit}
+                                    className={`flex-1 flex items-center justify-center gap-0.5 py-1.5 px-1 text-xs font-bold transition-all min-w-0 ${
+                                      isAtLimit
+                                        ? 'bg-slate-900 text-slate-500 opacity-60 cursor-not-allowed'
+                                        : initialTargetCategory === 'sideboard'
+                                          ? 'bg-sky-600/30 hover:bg-sky-500 hover:text-white text-sky-200 cursor-pointer active:scale-95'
+                                          : 'bg-slate-800 hover:bg-sky-600 hover:text-white text-slate-200 cursor-pointer active:scale-95'
+                                    }`}
+                                    title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Sideboard (Currently: ${sideCopies})`}
+                                  >
+                                    <Shield className="w-3 h-3 shrink-0" />
+                                    <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({sideCopies})</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onQuickAddToDeck(card, 'sideboard', cardFoilSetting)}
+                                  disabled={isAtLimit}
+                                  className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                                    isAtLimit
+                                      ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                                      : initialTargetCategory === 'sideboard'
+                                        ? 'bg-sky-600/30 border border-sky-500/60 hover:bg-sky-500 hover:text-white text-sky-200 cursor-pointer shadow-sm active:scale-95'
+                                        : 'bg-slate-800 hover:bg-sky-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
+                                  }`}
+                                  title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Sideboard${sideCopies > 0 ? ` (Currently: ${sideCopies})` : ''}`}
+                                >
+                                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                                  {sideCopies > 0 && (
+                                    <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({sideCopies})</span>
+                                  )}
+                                </button>
+                              )}
 
-                              <button
-                                type="button"
-                                onClick={() => onQuickAddToDeck(card, 'maybeboard', cardFoilSetting)}
-                                disabled={isAtLimit}
-                                className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
-                                  isAtLimit
-                                    ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
-                                    : initialTargetCategory === 'maybeboard'
-                                      ? 'bg-violet-600/30 border border-violet-500/60 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer shadow-sm active:scale-95'
-                                      : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
-                                }`}
-                                title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Maybeboard${maybeCopies > 0 ? ` (Currently: ${maybeCopies})` : ''}`}
-                              >
-                                <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-                                {maybeCopies > 0 && (
-                                  <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({maybeCopies})</span>
-                                )}
-                              </button>
+                              {/* Maybeboard Add / Decrement */}
+                              {maybeCopies > 0 && onQuickRemoveFromDeck ? (
+                                <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-violet-500/40 shadow-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickRemoveFromDeck(card, 'maybeboard')}
+                                    className="px-1.5 py-1.5 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+                                    title={`Remove 1 copy from Maybeboard (Currently: ${maybeCopies})`}
+                                    aria-label={`Remove 1 ${card.name} from Maybeboard`}
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onQuickAddToDeck(card, 'maybeboard', cardFoilSetting)}
+                                    disabled={isAtLimit}
+                                    className={`flex-1 flex items-center justify-center gap-0.5 py-1.5 px-1 text-xs font-bold transition-all min-w-0 ${
+                                      isAtLimit
+                                        ? 'bg-slate-900 text-slate-500 opacity-60 cursor-not-allowed'
+                                        : initialTargetCategory === 'maybeboard'
+                                          ? 'bg-violet-600/30 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer active:scale-95'
+                                          : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 cursor-pointer active:scale-95'
+                                    }`}
+                                    title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Maybeboard (Currently: ${maybeCopies})`}
+                                  >
+                                    <HelpCircle className="w-3 h-3 shrink-0" />
+                                    <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({maybeCopies})</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onQuickAddToDeck(card, 'maybeboard', cardFoilSetting)}
+                                  disabled={isAtLimit}
+                                  className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                                    isAtLimit
+                                      ? 'bg-slate-900 border border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                                      : initialTargetCategory === 'maybeboard'
+                                        ? 'bg-violet-600/30 border border-violet-500/60 hover:bg-violet-500 hover:text-white text-violet-200 cursor-pointer shadow-sm active:scale-95'
+                                        : 'bg-slate-800 hover:bg-violet-600 hover:text-white text-slate-200 border border-slate-700/60 cursor-pointer shadow-sm active:scale-95'
+                                  }`}
+                                  title={isAtLimit ? `Format limit reached (${deckCopies}/${deckLimit})` : `Add 1 ${cardFoilSetting ? foilLabel : 'regular'} copy to Maybeboard${maybeCopies > 0 ? ` (Currently: ${maybeCopies})` : ''}`}
+                                >
+                                  <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                                  {maybeCopies > 0 && (
+                                    <span className="text-[10px] font-mono font-semibold opacity-85 shrink-0">({maybeCopies})</span>
+                                  )}
+                                </button>
+                              )}
 
                               {isCandidatePartner && (
                                 <button
@@ -2912,33 +3043,77 @@ const displayedCards = useMemo(() => {
                         return (
                         <div className="flex flex-col gap-1.5">
                           <div className="flex gap-1.5">
-                            {canNonfoil && (
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAddBinder(card, false)}
-                                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-200"
-                                title={`Add 1 non-foil copy to ${activeBinder?.name || 'binder'}${binderCopies.normal > 0 ? ` (Currently: ${binderCopies.normal})` : ''}`}
-                              >
-                                <Bookmark className="w-3 h-3 text-emerald-400 group-hover:text-emerald-100" />
-                                <span>Add</span>
-                                {binderCopies.normal > 0 && (
-                                  <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({binderCopies.normal})</span>
-                                )}
-                              </button>
+                            {(canNonfoil || binderCopies.normal > 0) && (
+                              binderCopies.normal > 0 && onQuickRemoveFromCollection ? (
+                                <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-emerald-500/35 shadow-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickRemoveBinder(card, false)}
+                                    className="px-2 py-1.5 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+                                    title={`Remove 1 non-foil copy from ${activeBinder?.name || 'binder'} (Currently: ${binderCopies.normal})`}
+                                    aria-label={`Remove 1 non-foil ${card.name} from binder`}
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => canNonfoil && handleQuickAddBinder(card, false)}
+                                    disabled={!canNonfoil}
+                                    className="flex-1 flex items-center justify-center gap-1 py-1.5 px-1.5 text-[11px] font-bold transition-all cursor-pointer active:scale-95 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-200 disabled:opacity-60 disabled:cursor-not-allowed min-w-0"
+                                    title={`Add 1 non-foil copy to ${activeBinder?.name || 'binder'} (Currently: ${binderCopies.normal})`}
+                                  >
+                                    <Bookmark className="w-3 h-3 text-emerald-400 shrink-0 hidden sm:inline" />
+                                    <span className="truncate">Add</span>
+                                    <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({binderCopies.normal})</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickAddBinder(card, false)}
+                                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-200"
+                                  title={`Add 1 non-foil copy to ${activeBinder?.name || 'binder'}`}
+                                >
+                                  <Bookmark className="w-3 h-3 text-emerald-400 group-hover:text-emerald-100" />
+                                  <span>Add</span>
+                                </button>
+                              )
                             )}
-                            {canFoil && (
-                              <button
-                                type="button"
-                                onClick={() => handleQuickAddBinder(card, true)}
-                                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-fuchsia-600 hover:text-white text-slate-200"
-                                title={`Add 1 ${foilLabel.toLowerCase()} copy to ${activeBinder?.name || 'binder'}${binderCopies.foil > 0 ? ` (Currently: ${binderCopies.foil})` : ''}`}
-                              >
-                                <Sparkles className="w-3 h-3 text-fuchsia-400 group-hover:text-fuchsia-100" />
-                                <span>{foilLabel}</span>
-                                {binderCopies.foil > 0 && (
-                                  <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({binderCopies.foil})</span>
-                                )}
-                              </button>
+                            {(canFoil || binderCopies.foil > 0) && (
+                              binderCopies.foil > 0 && onQuickRemoveFromCollection ? (
+                                <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-fuchsia-500/35 shadow-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickRemoveBinder(card, true)}
+                                    className="px-2 py-1.5 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+                                    title={`Remove 1 ${foilLabel.toLowerCase()} copy from ${activeBinder?.name || 'binder'} (Currently: ${binderCopies.foil})`}
+                                    aria-label={`Remove 1 ${foilLabel.toLowerCase()} ${card.name} from binder`}
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => canFoil && handleQuickAddBinder(card, true)}
+                                    disabled={!canFoil}
+                                    className="flex-1 flex items-center justify-center gap-1 py-1.5 px-1.5 text-[11px] font-bold transition-all cursor-pointer active:scale-95 bg-slate-800 hover:bg-fuchsia-600 hover:text-white text-slate-200 disabled:opacity-60 disabled:cursor-not-allowed min-w-0"
+                                    title={`Add 1 ${foilLabel.toLowerCase()} copy to ${activeBinder?.name || 'binder'} (Currently: ${binderCopies.foil})`}
+                                  >
+                                    <Sparkles className="w-3 h-3 text-fuchsia-400 shrink-0 hidden sm:inline" />
+                                    <span className="truncate">{foilLabel}</span>
+                                    <span className="text-[10px] font-mono font-semibold opacity-90 shrink-0">({binderCopies.foil})</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickAddBinder(card, true)}
+                                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-fuchsia-600 hover:text-white text-slate-200"
+                                  title={`Add 1 ${foilLabel.toLowerCase()} copy to ${activeBinder?.name || 'binder'}`}
+                                >
+                                  <Sparkles className="w-3 h-3 text-fuchsia-400 group-hover:text-fuchsia-100" />
+                                  <span>{foilLabel}</span>
+                                </button>
+                              )
                             )}
                           </div>
                           {(card.collector_number || (card as any).collectorNumber) && (

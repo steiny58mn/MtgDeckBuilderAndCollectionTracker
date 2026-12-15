@@ -345,10 +345,14 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
               activeHistory.some((h) => h.id === id || h.historyId === id))
         );
 
-      const fallbackBase =
-        activeHistory.length > 0
-          ? activeHistory[0].id || activeHistory[0].historyId
-          : 'current';
+      const firstDifferentSnapshot = activeHistory.find((h) => {
+        if (!hasLoadedSnapshotCards(h)) return true;
+        return getDeckCardListChangeMetrics(h.cards, deck.cards || []).totalChanges > 0;
+      });
+      const fallbackItem = firstDifferentSnapshot || activeHistory[0];
+      const fallbackBase = fallbackItem
+        ? fallbackItem.id || fallbackItem.historyId
+        : 'current';
       const bId = hasValidId(initialBaseId) ? initialBaseId! : fallbackBase;
       const tId = hasValidId(initialTargetId) ? initialTargetId! : 'current';
 

@@ -111,6 +111,7 @@ export const getCardUnitPrice = (card: DeckCard): number => {
 };
 
 interface DeckBuilderProps {
+  isActive?: boolean;
   deck: Deck;
   onBack: () => void;
   onUpdateDeck: (deck: Deck, markUnsaved?: boolean) => void;
@@ -125,6 +126,7 @@ interface DeckBuilderProps {
 }
 
 export const DeckBuilder: React.FC<DeckBuilderProps> = ({
+  isActive = true,
   deck,
   onBack,
   onUpdateDeck,
@@ -238,17 +240,20 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     });
   };
 
-  // Collection tracking
+  // Collection tracking (paused when hidden to keep Add Cards screen instantaneous)
   const [collectionCards, setCollectionCards] = useState<CollectionCard[]>(() => DeckService.getLocalCollection());
   const [binders, setBinders] = useState(() => DeckService.getLocalBinders());
   useEffect(() => {
+    if (!isActive) return;
+    setCollectionCards(DeckService.getLocalCollection());
+    setBinders(DeckService.getLocalBinders());
     const unsubCol = DeckService.subscribeCollection((cards) => setCollectionCards(cards));
     const unsubBinders = DeckService.subscribeBinders((b) => setBinders(b));
     return () => {
       unsubCol();
       unsubBinders();
     };
-  }, []);
+  }, [isActive]);
 
 
   const handleExportMissingCards = async () => {

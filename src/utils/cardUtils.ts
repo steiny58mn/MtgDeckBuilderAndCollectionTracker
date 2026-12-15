@@ -220,6 +220,109 @@ export function isSameCardPrinting(cardA: any, cardB: any): boolean {
   return false;
 }
 
+export interface BinderPrintingCounts {
+  total: number;
+  nonFoil: number;
+  foil: number;
+}
+
+export interface BinderPrintingCountIndex {
+  byScryfallId: Map<string, { nonFoil: number; foil: number }>;
+  bySetNumNoUuid: Map<string, { nonFoil: number; foil: number }>;
+  bySetNumAll: Map<string, { nonFoil: number; foil: number }>;
+}
+
+const ZERO_BINDER_COUNTS: BinderPrintingCounts = { total: 0, nonFoil: 0, foil: 0 };
+
+/**
+ * Builds an O(1) lookup index of printing counts for a specific binder,
+ * matching the exact semantics of isSameCardPrinting / getBinderPrintingCounts.
+ */
+export function buildBinderPrintingCountIndex(
+  collectionCards: CollectionCard[],
+  targetBinderId: string
+): BinderPrintingCountIndex {
+  const byScryfallId = new Map<string, { nonFoil: number; foil: number }>();
+  const bySetNumNoUuid = new Map<string, { nonFoil: number; foil: number }>();
+  const bySetNumAll = new Map<string, { nonFoil: number; foil: number }>();
+
+  if (!Array.isArray(collectionCards) || collectionCards.length === 0) {
+    return { byScryfallId, bySetNumNoUuid, bySetNumAll };
+  }
+
+  const addToMap = (map: Map<string, { nonFoil: number; foil: number }>, key: string, qty: number, isFoil: boolean) => {
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { nonFoil: 0, foil: 0 };
+      map.set(key, entry);
+    }
+    if (isFoil) {
+      entry.foil += qty;
+    } else {
+      entry.nonFoil += qty;
+    }
+  };
+
+  for (let i = 0; i < collectionCards.length; i++) {
+    const c = collectionCards[i];
+    if (!c) continue;
+    if ((c.binderId || 'binder-main') !== targetBinderId) continue;
+
+    const qty = typeof c.quantity === 'number' && c.quantity > 0 ? c.quantity : 1;
+    const isFoil = Boolean(c.isFoil);
+    const rawScry = c.scryfallId || (c as any).scryfall_id || (isUuidString(c.id) ? c.id : '');
+    const scryId = rawScry ? String(rawScry).trim().toLowerCase() : '';
+    const set = normalizeSetCode(c.set);
+    const num = normalizeCollectorNumber(c.collectorNumber ?? (c as any).collector_number);
+    const setNumKey = set && num ? `${set}::${num}` : '';
+
+    if (scryId) {
+      addToMap(byScryfallId, scryId, qty, isFoil);
+    } else if (setNumKey) {
+      addToMap(bySetNumNoUuid, setNumKey, qty, isFoil);
+    }
+
+    if (setNumKey) {
+      addToMap(bySetNumAll, setNumKey, qty, isFoil);
+    }
+  }
+
+  return { byScryfallId, bySetNumNoUuid, bySetNumAll };
+}
+
+/**
+ * Looks up printing counts in O(1) time from a precomputed BinderPrintingCountIndex.
+ */
+export function lookupBinderPrintingCounts(
+  index: BinderPrintingCountIndex,
+  card: any
+): BinderPrintingCounts {
+  if (!card) return ZERO_BINDER_COUNTS;
+
+  const rawScry = card.scryfallId || card.scryfall_id || (isUuidString(card.id) ? card.id : '');
+  const scryId = rawScry ? String(rawScry).trim().toLowerCase() : '';
+  const set = normalizeSetCode(card.set);
+  const num = normalizeCollectorNumber(card.collectorNumber ?? card.collector_number);
+  const setNumKey = set && num ? `${set}::${num}` : '';
+
+  if (scryId) {
+    const scryEntry = index.byScryfallId.get(scryId);
+    const fallbackEntry = setNumKey ? index.bySetNumNoUuid.get(setNumKey) : undefined;
+    if (!scryEntry && !fallbackEntry) return ZERO_BINDER_COUNTS;
+    const nonFoil = (scryEntry?.nonFoil || 0) + (fallbackEntry?.nonFoil || 0);
+    const foil = (scryEntry?.foil || 0) + (fallbackEntry?.foil || 0);
+    return { total: nonFoil + foil, nonFoil, foil };
+  }
+
+  if (setNumKey) {
+    const entry = index.bySetNumAll.get(setNumKey);
+    if (!entry) return ZERO_BINDER_COUNTS;
+    return { total: entry.nonFoil + entry.foil, nonFoil: entry.nonFoil, foil: entry.foil };
+  }
+
+  return ZERO_BINDER_COUNTS;
+}
+
 /**
  * Counts how many copies of a SPECIFIC card printing are in a given binder,
  * broken down into non-foil, foil, and total counts.

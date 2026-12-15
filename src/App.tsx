@@ -31,7 +31,7 @@ import { GamechangerService } from './services/gamechangerService';
 import { scrollToTop } from './utils/scrollUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
-import { isSameCardVersionAndFinish, combineCollectionCards } from './utils/cardUtils';
+import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
 
 export default function App() {
   const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -730,6 +730,42 @@ export default function App() {
     }
   };
 
+  const handleQuickRemoveFromDeck = (card: ScryfallCard, category: DeckCategory) => {
+    if (!activeDeck) return;
+    const latestActiveDeck = DeckService.getLocalDecks().find((d) => d.id === activeDeck.id) || activeDeck;
+    const currentCards = [...latestActiveDeck.cards];
+    const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
+
+    // Prefer exact printing match in that category first, then fall back to matching card name
+    let targetIdx = currentCards.findIndex(
+      (c) => c.category === category && c.scryfallId && card.id && c.scryfallId.toLowerCase() === card.id.toLowerCase()
+    );
+    if (targetIdx < 0) {
+      targetIdx = currentCards.findIndex(
+        (c) => c.category === category && c.name.split(' // ')[0].trim().toLowerCase() === cleanName
+      );
+    }
+    if (targetIdx < 0) return;
+
+    if ((currentCards[targetIdx].quantity || 1) <= 1) {
+      currentCards.splice(targetIdx, 1);
+    } else {
+      currentCards[targetIdx] = {
+        ...currentCards[targetIdx],
+        quantity: currentCards[targetIdx].quantity - 1,
+      };
+    }
+
+    const updatedDeck: Deck = {
+      ...latestActiveDeck,
+      cards: currentCards,
+      updatedAt: Date.now(),
+    };
+
+    DeckService.updateDeckInMemory(updatedDeck);
+    setActiveDeck(updatedDeck);
+  };
+
   // Add card from collection to active deck
   const handleAddCollectionItemToDeck = async (item: CollectionCard) => {
     if (!activeDeck) {
@@ -839,13 +875,17 @@ export default function App() {
       return;
     }
 
-    let targetBinder = targetBinderIdParam
-      ? (binders.find(b => b.id === targetBinderIdParam) || activeBinder)
+    const latestBinders = DeckService.getLocalBinders();
+    const resolvedBinderId = targetBinderIdParam || activeBinder?.id;
+    let targetBinder = resolvedBinderId
+      ? (latestBinders.find((b) => b.id === resolvedBinderId) || binders.find((b) => b.id === resolvedBinderId) || activeBinder)
       : activeBinder;
 
     // Auto-create a binder with a generic name if none exists
     if (!targetBinder) {
-      if (binders.length > 0) {
+      if (latestBinders.length > 0) {
+        targetBinder = latestBinders[0];
+      } else if (binders.length > 0) {
         targetBinder = binders[0];
       } else {
         targetBinder = await DeckService.createBinder('Main Binder', 'Default collection binder');
@@ -855,13 +895,21 @@ export default function App() {
 
     const targetBinderId = targetBinder.id;
     const targetBinderCards = targetBinder.cards || [];
-    
-    // Look for existing card in this target binder with the exact same version and finish
-    const existing = targetBinderCards.find((c) =>
-      isSameCardVersionAndFinish(c, { ...card, isFoil })
-    );
+    const targetFoil = Boolean(isFoil);
 
-    const priceUsd = getTcgplayerMarketPrice(card, isFoil);
+    // Fast exact printing + finish lookup first, falling back to version/name match only if needed
+    let existing = targetBinderCards.find(
+      (c) => Boolean(c.isFoil) === targetFoil && isSameCardPrinting(c, card)
+    );
+    if (!existing) {
+      const cardWithFoil = { ...card, isFoil: targetFoil };
+      existing = targetBinderCards.find(
+        (c) => Boolean(c.isFoil) === targetFoil && isSameCardVersionAndFinish(c, cardWithFoil)
+      );
+    }
+
+    const priceUsd = getTcgplayerMarketPrice(card, targetFoil);
+    const saveOptions = silent ? { debounceMs: 400 } : undefined;
 
     if (existing) {
       const updated: CollectionCard = {
@@ -869,7 +917,7 @@ export default function App() {
         quantity: (existing.quantity || 1) + quantity,
         currentPriceUsd: priceUsd ?? existing.currentPriceUsd,
       };
-      await DeckService.saveCollectionCard(updated);
+      await DeckService.saveCollectionCard(updated, saveOptions);
     } else {
       const newColCard: CollectionCard = {
         id: `col-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -884,7 +932,7 @@ export default function App() {
         setName: card.set_name,
         collectorNumber: card.collector_number,
         quantity,
-        isFoil,
+        isFoil: targetFoil,
         condition,
         cmc: card.cmc,
         mana_cost: card.mana_cost,
@@ -902,14 +950,14 @@ export default function App() {
         nonfoil: card.nonfoil,
         addedAt: Date.now(),
       };
-      await DeckService.saveCollectionCard(newColCard);
+      await DeckService.saveCollectionCard(newColCard, saveOptions);
     }
 
     if (!silent) {
       const targetBinderLabel = targetBinder?.name || "Binder";
       const totalInBinder = (existing ? existing.quantity + quantity : quantity);
       showToast(
-        `Added ${quantity}x "${card.name}" (${isFoil ? "Foil" : "Regular"}) to ${targetBinderLabel}! (Total in binder: ${totalInBinder})`,
+        `Added ${quantity}x "${card.name}" (${targetFoil ? "Foil" : "Regular"}) to ${targetBinderLabel}! (Total in binder: ${totalInBinder})`,
         "success"
       );
     }
@@ -1003,39 +1051,51 @@ export default function App() {
     card: ScryfallCard,
     isFoil: boolean,
     quantity: number,
-    targetBinderIdParam?: string
+    targetBinderIdParam?: string,
+    silent: boolean = false
   ) => {
-    const targetBinderId = targetBinderIdParam || activeBinder?.id || 'binder-main';
-    const targetBinder = binders.find((b) => b.id === targetBinderId) || binders[0];
-    if (!targetBinder) return;
-
-    let binderCards = [...(targetBinder.cards || [])];
-    const oldIdx = binderCards.findIndex(
-      (c) => isSameCardVersionAndFinish(c, { ...card, isFoil })
-    );
-    if (oldIdx >= 0) {
-      if ((binderCards[oldIdx].quantity || 1) <= quantity) {
-        binderCards.splice(oldIdx, 1);
-      } else {
-        binderCards[oldIdx] = {
-          ...binderCards[oldIdx],
-          quantity: binderCards[oldIdx].quantity - quantity,
-        };
-      }
+    if (!requireAuth('Please sign in or create an account to update cards in your collection binder!', () => handleDeleteCardFromBinder(card, isFoil, quantity, targetBinderIdParam, silent))) {
+      return;
     }
 
-    const consolidatedCards = combineCollectionCards(binderCards);
+    const latestBinders = DeckService.getLocalBinders();
+    const targetBinderId = targetBinderIdParam || activeBinder?.id || latestBinders[0]?.id || 'binder-main';
+    const targetBinder = latestBinders.find((b) => b.id === targetBinderId) || binders.find((b) => b.id === targetBinderId) || latestBinders[0] || binders[0];
+    if (!targetBinder) return;
+
+    const binderCards = [...(targetBinder.cards || [])];
+    const targetFoil = Boolean(isFoil);
+    let oldIdx = binderCards.findIndex(
+      (c) => Boolean(c.isFoil) === targetFoil && isSameCardPrinting(c, card)
+    );
+    if (oldIdx < 0) {
+      const cardWithFoil = { ...card, isFoil: targetFoil };
+      oldIdx = binderCards.findIndex(
+        (c) => Boolean(c.isFoil) === targetFoil && isSameCardVersionAndFinish(c, cardWithFoil)
+      );
+    }
+    if (oldIdx < 0) return;
+
+    if ((binderCards[oldIdx].quantity || 1) <= quantity) {
+      binderCards.splice(oldIdx, 1);
+    } else {
+      binderCards[oldIdx] = {
+        ...binderCards[oldIdx],
+        quantity: binderCards[oldIdx].quantity - quantity,
+      };
+    }
 
     const updatedBinder: Binder = {
       ...targetBinder,
-      cards: consolidatedCards,
-      cardCount: consolidatedCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
+      cards: binderCards,
+      cardCount: binderCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
-    await DeckService.saveBinder(updatedBinder);
-    setCollectionCards(DeckService.getLocalCollection());
-    showToast(`Removed "${card.name}" from binder`);
+    await DeckService.saveBinder(updatedBinder, silent ? { debounceMs: 400 } : undefined);
+    if (!silent) {
+      showToast(`Removed "${card.name}" from binder`);
+    }
   };
 
   const handleCreateBinder = async (name: string, description?: string) => {
@@ -1381,6 +1441,7 @@ export default function App() {
         <div className={activeTab === 'decks' ? 'block' : 'hidden'}>
           {activeDeck ? (
             <DeckBuilder
+              isActive={activeTab === 'decks'}
               deck={activeDeck}
               onBack={() => {
                 if (window.history.length > 1 && (window.history.state?.deckId || new URLSearchParams(window.location.search).has('deck'))) {
@@ -1413,6 +1474,7 @@ export default function App() {
             />
           ) : (
             <DeckList
+              isActive={activeTab === 'decks'}
               decks={decks}
               onSelectDeck={(d) => {
                 scrollToTop();
@@ -1497,7 +1559,9 @@ export default function App() {
                 : (!cardCanBeNonfoil(card) && cardCanBeFoil(card));
               handleAddCardToDeck(card, category, 1, effectiveFoil, true);
             }}
+            onQuickRemoveFromDeck={(card, category) => handleQuickRemoveFromDeck(card, category)}
             onQuickAddToCollection={(card, isFoil) => handleAddCardToCollection(card, 1, isFoil || false, 'NM', undefined, undefined, true)}
+            onQuickRemoveFromCollection={(card, isFoil) => handleDeleteCardFromBinder(card, isFoil || false, 1, undefined, true)}
             onReturnToDeck={() => setActiveTab('decks')}
             onReturnToBinder={() => setActiveTab('collection')}
           />

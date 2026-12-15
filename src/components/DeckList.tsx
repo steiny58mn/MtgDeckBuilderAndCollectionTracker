@@ -18,6 +18,7 @@ import { DeckService } from '../services/deckService';
 import { scrollToTop } from '../utils/scrollUtils';
 
 interface DeckListProps {
+  isActive?: boolean;
   decks: Deck[];
   onSelectDeck: (deck: Deck) => void;
   onCreateDeck: (newDeck: Partial<Deck>) => void;
@@ -30,6 +31,7 @@ interface DeckListProps {
 }
 
 export const DeckList: React.FC<DeckListProps> = ({
+  isActive = true,
   decks,
   onSelectDeck,
   onCreateDeck,
@@ -52,18 +54,30 @@ export const DeckList: React.FC<DeckListProps> = ({
   const [collectionCards, setCollectionCards] = useState<CollectionCard[]>(() => DeckService.getLocalCollection());
   const [binders, setBinders] = useState(() => DeckService.getLocalBinders());
   useEffect(() => {
+    if (!isActive) return;
+    setCollectionCards(DeckService.getLocalCollection());
+    setBinders(DeckService.getLocalBinders());
     const unsubCol = DeckService.subscribeCollection((cards) => setCollectionCards(cards));
     const unsubBinders = DeckService.subscribeBinders((b) => setBinders(b));
     return () => {
       unsubCol();
       unsubBinders();
     };
-  }, []);
+  }, [isActive]);
+
+  const collectionLookupCache = React.useMemo(() => {
+    return new Map<string, ReturnType<typeof buildCollectionLookup>>();
+  }, [collectionCards]);
 
   const getDeckCompletion = React.useCallback((d: Deck) => {
-    const lookup = buildCollectionLookup(collectionCards, d.binderId);
+    const key = d.binderId || '__all__';
+    let lookup = collectionLookupCache.get(key);
+    if (!lookup) {
+      lookup = buildCollectionLookup(collectionCards, d.binderId);
+      collectionLookupCache.set(key, lookup);
+    }
     return calculateDeckCompletion(d, lookup);
-  }, [collectionCards]);
+  }, [collectionCards, collectionLookupCache]);
 
   // New deck form state
   const [newDeckName, setNewDeckName] = useState('');
