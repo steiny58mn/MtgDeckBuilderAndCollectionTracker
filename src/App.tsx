@@ -66,6 +66,7 @@ export default function App() {
     return null;
   });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
+  const [isLoadingBinders, setIsLoadingBinders] = useState<boolean>(() => DeckService.isBindersLoading());
 
   // Authentication State
   const [user, setUser] = useState<UserDto | null>(() => AuthService.getCurrentUser());
@@ -169,15 +170,22 @@ export default function App() {
           return updatedBinders.find(b => b.id === prev.id) || null;
         }
         if (!initialBinderHandled && initialBinderId) {
-          initialBinderHandled = true;
           const match = updatedBinders.find(b => b.id === initialBinderId);
           if (match) {
+            initialBinderHandled = true;
             setActiveTab('collection');
             return match;
+          }
+          if (!DeckService.isBindersLoading()) {
+            initialBinderHandled = true;
           }
         }
         return null;
       });
+    });
+
+    const unsubBindersLoading = DeckService.onBindersLoadingChange((loading) => {
+      setIsLoadingBinders(loading);
     });
 
     const unsubSync = DeckService.onSyncStatusChange((status) => {
@@ -189,6 +197,7 @@ export default function App() {
       unsubDecks();
       unsubCol();
       unsubBinders();
+      unsubBindersLoading();
       unsubSync();
     };
   }, []);
@@ -1322,6 +1331,9 @@ export default function App() {
       if (activeBinder && AuthService.isLoggedIn()) {
         await DeckService.saveBinder({ ...activeBinder, updatedAt: Date.now() });
       }
+      if (AuthService.isLoggedIn() && !DeckService.hasLoadedBindersFromDb() && !DeckService.isBindersLoading()) {
+        DeckService.syncWithRemote();
+      }
       setActiveBinder(null);
       setActiveTab('collection');
     } else {
@@ -1334,6 +1346,7 @@ export default function App() {
       {/* Navigation */}
       <Navbar
         binders={binders}
+        isLoadingBinders={isLoadingBinders}
         activeTab={activeTab}
         onTabChange={handleTabChange}
         decks={decks}
@@ -1450,6 +1463,7 @@ export default function App() {
           ) : (
             <BinderList 
               binders={binders}
+              isLoading={isLoadingBinders}
               onSelectBinder={(b) => {
                 scrollToTop();
                 setActiveBinder(b);

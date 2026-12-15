@@ -1878,7 +1878,7 @@ export async function compareDeckIterationsWithApi(
 export const compareDecks = compareDeckIterationsWithApi;
 export const CompareDecks = compareDeckIterationsWithApi;
 
-export async function getRemoteBinders(): Promise<Binder[]> {
+async function fetchRemoteBindersResult(): Promise<{ ok: boolean; binders: Binder[] }> {
   const start = performance.now();
   console.groupCollapsed(`[DeckService] 📡 Fetching binders`);
 
@@ -1892,7 +1892,7 @@ export async function getRemoteBinders(): Promise<Binder[]> {
       const errText = await res.text().catch(() => '');
       console.warn(`[DeckService] ⚠️ getRemoteBinders returned HTTP ${res.status}:`, errText);
       console.groupEnd();
-      return [];
+      return { ok: false, binders: [] };
     }
 
     const rawText = await res.text();
@@ -1902,19 +1902,19 @@ export async function getRemoteBinders(): Promise<Binder[]> {
     } catch (parseErr) {
       console.error('[DeckService] ❌ Failed to parse binder JSON response:', parseErr, { rawTextPreview: rawText.slice(0, 300) });
       console.groupEnd();
-      return [];
+      return { ok: false, binders: [] };
     }
 
     if (!Array.isArray(data)) {
       console.warn('[DeckService] ⚠️ getRemoteBinders returned non-array payload:', data);
       console.groupEnd();
-      return [];
+      return { ok: false, binders: [] };
     }
 
     const normalizedBinders: Binder[] = data.map((b: any) => ({
       ...b,
       id: b.id || b.Id || b.binderId || b.BinderId || '',
-      name: b.name || b.Name || 'Main Binder',
+      name: b.name || b.Name || 'Untitled Binder',
       description: b.description ?? b.Description,
       coverCardUrl: b.coverCardUrl ?? b.CoverCardUrl,
       createdAt: parseTimestamp(b.createdAt ?? b.CreatedAt),
@@ -1931,13 +1931,18 @@ export async function getRemoteBinders(): Promise<Binder[]> {
     })));
 
     console.groupEnd();
-    return normalizedBinders;
+    return { ok: true, binders: normalizedBinders };
   } catch (err) {
     const durationMs = Math.round(performance.now() - start);
-    console.warn(`[DeckService] ⚠️ Network/Fetch error in getRemoteBinders (${durationMs}ms) - using local fallback:`, err);
+    console.warn(`[DeckService] ⚠️ Network/Fetch error in getRemoteBinders (${durationMs}ms):`, err);
     console.groupEnd();
-    return [];
+    return { ok: false, binders: [] };
   }
+}
+
+export async function getRemoteBinders(): Promise<Binder[]> {
+  const result = await fetchRemoteBindersResult();
+  return result.binders;
 }
 
 /**
@@ -2087,6 +2092,7 @@ export class DeckService {
   private static deckListeners: Set<(decks: Deck[]) => void> = new Set();
   private static colListeners: Set<(cards: CollectionCard[]) => void> = new Set();
   private static binderListeners: Set<(binders: Binder[]) => void> = new Set();
+  private static bindersLoadingListeners: Set<(loading: boolean) => void> = new Set();
 
   private static inMemoryDecks: Deck[] = [];
   private static inMemoryBinders: Binder[] = [];
@@ -2095,15 +2101,58 @@ export class DeckService {
   private static historyCleanupInFlight: Map<string, Promise<{ history: DeckHistoryItem[]; removedCount: number }>> = new Map();
   private static lastSaveOutcome: Map<string, 'saved_with_snapshot' | 'saved_no_snapshot' | 'no_changes' | 'failed'> = new Map();
   private static hasInitialized = false;
+  private static bindersLoadedFromDb = false;
+  private static bindersLoading = false;
+  private static syncInFlight: Promise<void> | null = null;
+  private static lastAuthUserKey: string | null = null;
 
   private static unsavedDeckIds: Set<string> = new Set();
   private static unsavedListeners: Set<(unsavedIds: Set<string>) => void> = new Set();
   private static lastSavedDecks: Map<string, Deck> = new Map();
 
+  private static setBindersLoading(loading: boolean) {
+    if (this.bindersLoading === loading) return;
+    this.bindersLoading = loading;
+    this.bindersLoadingListeners.forEach((fn) => fn(loading));
+  }
+
+  public static isBindersLoading(): boolean {
+    return this.bindersLoading;
+  }
+
+  public static hasLoadedBindersFromDb(): boolean {
+    return this.bindersLoadedFromDb;
+  }
+
+  public static onBindersLoadingChange(callback: (loading: boolean) => void): () => void {
+    this.bindersLoadingListeners.add(callback);
+    callback(this.bindersLoading);
+    return () => this.bindersLoadingListeners.delete(callback);
+  }
+
   private static getCacheKey(type: 'decks' | 'binders'): string {
     const user = AuthService.getCurrentUser();
     const id = user?.userId || user?.username || 'guest';
     return `mtg_cached_${type}_${id}`;
+  }
+
+  private static loadCachedBindersForOffline(): Binder[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const bindersKey = this.getCacheKey('binders');
+      const rawBinders = localStorage.getItem(bindersKey);
+      if (!rawBinders) return [];
+      const parsedB = JSON.parse(rawBinders);
+      if (!Array.isArray(parsedB)) return [];
+      return parsedB
+        .map((b: any) => ({
+          ...b,
+          cards: (b.cards || []).map(normalizeBinderCard),
+        }))
+        .filter((b: Binder) => !(b.id === 'binder-main' && (!b.cards || b.cards.length === 0)));
+    } catch {
+      return [];
+    }
   }
 
   private static loadCachedState() {
@@ -2123,18 +2172,8 @@ export class DeckService {
           }
         }
       }
-
-      const bindersKey = this.getCacheKey('binders');
-      const rawBinders = localStorage.getItem(bindersKey);
-      if (rawBinders && this.inMemoryBinders.length === 0) {
-        const parsedB = JSON.parse(rawBinders);
-        if (Array.isArray(parsedB) && parsedB.length > 0) {
-          this.inMemoryBinders = parsedB.map((b: any) => ({
-            ...b,
-            cards: (b.cards || []).map(normalizeBinderCard),
-          }));
-        }
-      }
+      // Note: Binders are preloaded directly from the remote DB on startup rather than
+      // hydrated up front from localStorage, so removed/placeholder binders never flash.
     } catch (e) {
       console.warn('[DeckService] Error reading cached library:', e);
     }
@@ -2282,48 +2321,84 @@ export class DeckService {
   }
 
   /**
-   * Fetch all decks and binders from the remote API
+   * Fetch all decks and binders from the remote API (preloading both in parallel)
    */
   public static async syncWithRemote(): Promise<void> {
     if (!AuthService.isLoggedIn()) {
       console.log('[DeckService] User is not logged in. Operating in local guest mode.');
+      this.inMemoryBinders = [];
+      this.bindersLoadedFromDb = false;
+      this.setBindersLoading(false);
+      this.notifyBinders();
       this.setStatus('synced');
       return;
     }
-    console.log('[DeckService] 🔄 Starting syncWithRemote()...');
-    this.setStatus('syncing');
 
-    try {
-      // Unblock decks from binders: update and render decks immediately as soon as getRemoteDecks resolves!
-      const decksPromise = getRemoteDecks().then((remoteDecks) => {
-        this.inMemoryDecks = remoteDecks;
-        this.lastSavedDecks.clear();
-        for (const d of remoteDecks) {
-          this.lastSavedDecks.set(d.id, JSON.parse(JSON.stringify(d)));
-        }
-        this.unsavedDeckIds.clear();
-        this.notifyUnsavedChanges();
-        this.persistDecksToCache(remoteDecks);
-        this.notifyDecks();
-        console.log(`[DeckService] ⚡ Decks retrieved and notified immediately (${remoteDecks.length} deck(s)).`);
-        return remoteDecks;
-      });
-
-      const bindersPromise = getRemoteBinders().then((remoteBinders) => {
-        this.inMemoryBinders = remoteBinders.length > 0 ? remoteBinders : [DEFAULT_BINDER];
-        this.persistBindersToCache(this.inMemoryBinders);
-        this.notifyBinders();
-        console.log(`[DeckService] ⚡ Binders retrieved and notified (${this.inMemoryBinders.length} binder(s)).`);
-        return remoteBinders;
-      });
-
-      await Promise.all([decksPromise, bindersPromise]);
-      this.setStatus('synced');
-      console.log('[DeckService] ✅ syncWithRemote complete. All library data synced.');
-    } catch (e: any) {
-      console.error('[DeckService] ❌ Error syncing with remote API:', e);
-      this.setStatus('offline', e?.message);
+    if (this.syncInFlight) {
+      return this.syncInFlight;
     }
+
+    console.log('[DeckService] 🔄 Starting syncWithRemote()...');
+    this.hasInitialized = true;
+    this.setStatus('syncing');
+    if (!this.bindersLoadedFromDb) {
+      this.setBindersLoading(true);
+    }
+
+    const runSync = (async () => {
+      try {
+        // Unblock decks from binders: update and render each immediately as soon as its DB fetch resolves!
+        const decksPromise = getRemoteDecks().then((remoteDecks) => {
+          this.inMemoryDecks = remoteDecks;
+          this.lastSavedDecks.clear();
+          for (const d of remoteDecks) {
+            this.lastSavedDecks.set(d.id, JSON.parse(JSON.stringify(d)));
+          }
+          this.unsavedDeckIds.clear();
+          this.notifyUnsavedChanges();
+          this.persistDecksToCache(remoteDecks);
+          this.notifyDecks();
+          console.log(`[DeckService] ⚡ Decks retrieved and notified immediately (${remoteDecks.length} deck(s)).`);
+          return remoteDecks;
+        });
+
+        const bindersPromise = fetchRemoteBindersResult().then((result) => {
+          if (result.ok) {
+            this.inMemoryBinders = result.binders;
+            this.bindersLoadedFromDb = true;
+            this.persistBindersToCache(this.inMemoryBinders);
+            this.setBindersLoading(false);
+            this.notifyBinders();
+            console.log(`[DeckService] ⚡ Binders retrieved from DB and notified (${this.inMemoryBinders.length} binder(s)).`);
+          } else {
+            // Only use cached binders as an offline fallback when the DB request actually fails
+            if (!this.bindersLoadedFromDb && this.inMemoryBinders.length === 0) {
+              const offlineCached = this.loadCachedBindersForOffline();
+              if (offlineCached.length > 0) {
+                this.inMemoryBinders = offlineCached;
+              }
+            }
+            this.setBindersLoading(false);
+            this.notifyBinders();
+            console.warn(`[DeckService] ⚠️ Failed to load binders from DB; retaining ${this.inMemoryBinders.length} fallback binder(s).`);
+          }
+          return result;
+        });
+
+        const [, binderResult] = await Promise.all([decksPromise, bindersPromise]);
+        this.setStatus(binderResult.ok ? 'synced' : 'offline');
+        console.log('[DeckService] ✅ syncWithRemote complete. All library data synced.');
+      } catch (e: any) {
+        console.error('[DeckService] ❌ Error syncing with remote API:', e);
+        this.setBindersLoading(false);
+        this.setStatus('offline', e?.message);
+      } finally {
+        this.syncInFlight = null;
+      }
+    })();
+
+    this.syncInFlight = runSync;
+    return runSync;
   }
 
   private static initSync() {
@@ -2348,7 +2423,7 @@ export class DeckService {
 
   static subscribeBinders(onUpdate: (binders: Binder[]) => void): Unsubscribe {
     this.binderListeners.add(onUpdate);
-    console.log(`[DeckService] 📥 Subscribed new binder listener (total: ${this.binderListeners.size}). Initializing with ${this.inMemoryBinders.length} cached binder(s).`);
+    console.log(`[DeckService] 📥 Subscribed new binder listener (total: ${this.binderListeners.size}). Initializing with ${this.inMemoryBinders.length} binder(s).`);
     onUpdate([...this.inMemoryBinders]);
     this.initSync();
 
@@ -3449,23 +3524,43 @@ export class DeckService {
     this.inMemoryDeckHistory.clear();
     this.lastSavedDecks.clear();
     this.unsavedDeckIds.clear();
-    this.inMemoryBinders = [DEFAULT_BINDER];
+    this.inMemoryBinders = [];
+    this.bindersLoadedFromDb = false;
+    this.hasInitialized = false;
+    this.syncInFlight = null;
+    this.setBindersLoading(false);
     this.notifyDecks();
     this.notifyBinders();
     this.notifyUnsavedChanges();
     this.setStatus('synced');
   }
+
+  public static handleAuthChange(user: { userId?: string; username?: string } | null): void {
+    const nextUserKey = user ? (user.userId || user.username || '__authenticated__') : null;
+    if (nextUserKey) {
+      if (this.lastAuthUserKey === nextUserKey && (this.syncInFlight || this.bindersLoadedFromDb)) {
+        return;
+      }
+      const userChanged = this.lastAuthUserKey !== null && this.lastAuthUserKey !== nextUserKey;
+      this.lastAuthUserKey = nextUserKey;
+      if (userChanged) {
+        this.inMemoryBinders = [];
+        this.bindersLoadedFromDb = false;
+        this.notifyBinders();
+      }
+      console.log(`[DeckService] 🔑 User authenticated as "${user?.username}". Preloading decks and binders from DB...`);
+      this.syncWithRemote();
+    } else {
+      this.lastAuthUserKey = null;
+      console.log('[DeckService] 🔒 User logged out. Clearing local library data.');
+      this.clearUserData();
+    }
+  }
 }
 
-// Wire auth state changes to DeckService sync & cleanup
+// Wire auth state changes to DeckService sync & cleanup (immediately preloads decks & binders on startup when logged in)
 AuthService.onAuthStateChanged((user) => {
-  if (user) {
-    console.log(`[DeckService] 🔑 User authenticated as "${user.username}". Triggering syncWithRemote...`);
-    DeckService.syncWithRemote();
-  } else {
-    console.log('[DeckService] 🔒 User logged out. Clearing local library data.');
-    DeckService.clearUserData();
-  }
+  DeckService.handleAuthChange(user);
 });
 
 /**

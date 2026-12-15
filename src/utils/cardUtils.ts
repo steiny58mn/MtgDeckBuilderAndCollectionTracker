@@ -33,43 +33,98 @@ function isUuidString(str?: string | null): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim());
 }
 
+// Precomputed O(1) lookup structures for crossover / alternate card names
+const STRIPPED_UNOFFICIAL_TO_ORACLE = new Map<string, string>();
+const STRIPPED_ORACLE_SET = new Set<string>();
+const TOKEN_TO_UNOFFICIAL_ENTRIES = new Map<string, Array<{ tokens: string[]; oracleNorm: string }>>();
+const canonicalNameCache = new Map<string, string>();
+const MAX_CANONICAL_CACHE_SIZE = 20000;
+
+for (const [unofficial, oracle] of Object.entries(UNOFFICIAL_TO_ORACLE)) {
+  const oracleNorm = normalizeCardName(oracle);
+  const stripped = unofficial.replace(/[^a-z0-9]/g, '');
+  if (stripped && !STRIPPED_UNOFFICIAL_TO_ORACLE.has(stripped)) {
+    STRIPPED_UNOFFICIAL_TO_ORACLE.set(stripped, oracleNorm);
+  }
+  const uTokens = unofficial.split(/[\s,]+/).filter((t) => t.length >= 3);
+  if (uTokens.length >= 2) {
+    const entry = { tokens: uTokens, oracleNorm };
+    for (const token of uTokens) {
+      let list = TOKEN_TO_UNOFFICIAL_ENTRIES.get(token);
+      if (!list) {
+        list = [];
+        TOKEN_TO_UNOFFICIAL_ENTRIES.set(token, list);
+      }
+      list.push(entry);
+    }
+  }
+}
+
+for (const oracle of Object.keys(ORACLE_TO_UNOFFICIAL)) {
+  const stripped = oracle.replace(/[^a-z0-9]/g, '');
+  if (stripped) {
+    STRIPPED_ORACLE_SET.add(stripped);
+  }
+}
+
 /**
  * Resolves the canonical Oracle name for crossover / alternate MTG cards
  * (e.g. "Ryu, World Warrior" -> "Vikya, Scorching Stalwart", "Rick, Steadfast Leader" -> "Greymond, Avacyn's Stalwart").
  * Robust against minor punctuation or OCR token variations (e.g. "Ryu, WOrld Warrior").
+ * Uses precomputed lookup maps and memoization for O(1) average-case performance.
  */
 export function resolveCanonicalName(name?: string | null): string {
   const norm = normalizeCardName(name);
   if (!norm) return '';
-  const stripped = norm.replace(/[^a-z0-9]/g, '');
 
-  if (UNOFFICIAL_TO_ORACLE[norm]) return normalizeCardName(UNOFFICIAL_TO_ORACLE[norm]);
-  if (ORACLE_TO_UNOFFICIAL[norm]) return normalizeCardName(norm);
+  const cached = canonicalNameCache.get(norm);
+  if (cached !== undefined) return cached;
 
-  for (const [unofficial, oracle] of Object.entries(UNOFFICIAL_TO_ORACLE)) {
-    if (unofficial.replace(/[^a-z0-9]/g, '') === stripped) {
-      return normalizeCardName(oracle);
-    }
-  }
-  for (const [oracle] of Object.entries(ORACLE_TO_UNOFFICIAL)) {
-    if (oracle.replace(/[^a-z0-9]/g, '') === stripped) {
-      return normalizeCardName(oracle);
-    }
-  }
+  let resolved = norm;
 
-  // Token-level overlap for OCR typos (e.g. "ryu world warrior" or "rick steadfast leader")
-  const tokens = norm.split(/[\s,]+/).filter((t) => t.length >= 3);
-  if (tokens.length >= 2) {
-    for (const [unofficial, oracle] of Object.entries(UNOFFICIAL_TO_ORACLE)) {
-      const uTokens = unofficial.split(/[\s,]+/).filter((t) => t.length >= 3);
-      const matches = tokens.filter((t) => uTokens.includes(t));
-      if (matches.length >= Math.min(tokens.length, uTokens.length) && matches.length >= 2) {
-        return normalizeCardName(oracle);
+  if (UNOFFICIAL_TO_ORACLE[norm]) {
+    resolved = normalizeCardName(UNOFFICIAL_TO_ORACLE[norm]);
+  } else if (ORACLE_TO_UNOFFICIAL[norm]) {
+    resolved = norm;
+  } else {
+    const stripped = norm.replace(/[^a-z0-9]/g, '');
+    const strippedMatch = STRIPPED_UNOFFICIAL_TO_ORACLE.get(stripped);
+    if (strippedMatch) {
+      resolved = strippedMatch;
+    } else if (STRIPPED_ORACLE_SET.has(stripped)) {
+      resolved = norm;
+    } else {
+      // Token-level overlap for OCR typos (only inspect entries sharing at least one token)
+      const tokens = norm.split(/[\s,]+/).filter((t) => t.length >= 3);
+      if (tokens.length >= 2) {
+        let checked: Set<{ tokens: string[]; oracleNorm: string }> | null = null;
+        outer: for (const tok of tokens) {
+          const candidates = TOKEN_TO_UNOFFICIAL_ENTRIES.get(tok);
+          if (!candidates) continue;
+          for (const entry of candidates) {
+            if (!checked) checked = new Set();
+            if (checked.has(entry)) continue;
+            checked.add(entry);
+
+            let matchCount = 0;
+            for (const t of tokens) {
+              if (entry.tokens.includes(t)) matchCount++;
+            }
+            if (matchCount >= Math.min(tokens.length, entry.tokens.length) && matchCount >= 2) {
+              resolved = entry.oracleNorm;
+              break outer;
+            }
+          }
+        }
       }
     }
   }
 
-  return norm;
+  if (canonicalNameCache.size >= MAX_CANONICAL_CACHE_SIZE) {
+    canonicalNameCache.clear();
+  }
+  canonicalNameCache.set(norm, resolved);
+  return resolved;
 }
 
 /**
@@ -95,37 +150,45 @@ export function isSameCardVersionAndFinish(cardA: any, cardB: any): boolean {
     return true;
   }
 
-  // 3. Name comparison (supporting printed names, flavor names, and crossover aliases)
-  const nameA = normalizeCardName(cardA.name);
-  const nameB = normalizeCardName(cardB.name);
-  const printA = normalizeCardName(cardA.printed_name || cardA.printedName || cardA.flavor_name || cardA.flavorName);
-  const printB = normalizeCardName(cardB.printed_name || cardB.printedName || cardB.flavor_name || cardB.flavorName);
-
-  const canonA = resolveCanonicalName(nameA) || resolveCanonicalName(printA);
-  const canonB = resolveCanonicalName(nameB) || resolveCanonicalName(printB);
-
-  const namesMatch =
-    nameA === nameB ||
-    canonA === canonB ||
-    (printA && (printA === nameB || printA === printB || resolveCanonicalName(printA) === canonB)) ||
-    (printB && (printB === nameA || printB === printA || resolveCanonicalName(printB) === canonA));
-
-  if (nameA && nameB && !namesMatch) {
-    return false;
-  }
-
-  // 4. Set code comparison
+  // 3. Fast set code & collector number rejection before name resolution
   const setA = normalizeSetCode(cardA.set);
   const setB = normalizeSetCode(cardB.set);
   if (setA && setB && setA !== setB) {
     return false;
   }
 
-  // 5. Collector number comparison (e.g. 031 vs 31, 0014 vs 14)
   const numA = normalizeCollectorNumber(cardA.collectorNumber ?? cardA.collector_number);
   const numB = normalizeCollectorNumber(cardB.collectorNumber ?? cardB.collector_number);
+  if (numA && numB && numA !== numB) {
+    return false;
+  }
+
+  // 4. Name comparison (supporting printed names, flavor names, and crossover aliases)
+  const nameA = normalizeCardName(cardA.name);
+  const nameB = normalizeCardName(cardB.name);
+  const printA = normalizeCardName(cardA.printed_name || cardA.printedName || cardA.flavor_name || cardA.flavorName);
+  const printB = normalizeCardName(cardB.printed_name || cardB.printedName || cardB.flavor_name || cardB.flavorName);
+
+  let namesMatch = false;
+  if (nameA && nameB && nameA === nameB) {
+    namesMatch = true;
+  } else {
+    const canonA = resolveCanonicalName(nameA) || resolveCanonicalName(printA);
+    const canonB = resolveCanonicalName(nameB) || resolveCanonicalName(printB);
+    namesMatch =
+      nameA === nameB ||
+      canonA === canonB ||
+      Boolean(printA && (printA === nameB || printA === printB || resolveCanonicalName(printA) === canonB)) ||
+      Boolean(printB && (printB === nameA || printB === printA || resolveCanonicalName(printB) === canonA));
+  }
+
+  if (nameA && nameB && !namesMatch) {
+    return false;
+  }
+
+  // 5. Collector number already verified equal if both present
   if (numA && numB) {
-    return numA === numB;
+    return true;
   }
 
   // If set and name match and at least one is missing collector number:
@@ -206,25 +269,79 @@ export function getCardVersionAndFinishKey(card: any): string {
 /**
  * Combines any collection cards that are listed individually into one entry per version & finish.
  * Adds their quantities together, preserving stable identifiers and richer metadata.
+ * Runs in O(N) average time using indexed Maps instead of O(N^2) linear scans.
  */
 export function combineCollectionCards(cards: CollectionCard[]): CollectionCard[] {
   if (!Array.isArray(cards) || cards.length <= 1) return cards || [];
 
   const result: CollectionCard[] = [];
+  const byScryfallKey = new Map<string, number>();
+  const byPrintingKey = new Map<string, number>();
+  const byNameBucket = new Map<string, number[]>();
+  const unnamedBucket: number[] = [];
 
   for (const card of cards) {
     if (!card) continue;
     const qty = typeof card.quantity === 'number' && card.quantity > 0 ? card.quantity : 1;
     const binderId = card.binderId || 'binder-main';
+    const isFoil = Boolean(card.isFoil);
+    const finishKey = isFoil ? '1' : '0';
+    const scryId = String(card.scryfallId || (card as any).scryfall_id || (isUuidString(card.id) ? card.id : '')).trim().toLowerCase();
+    const set = normalizeSetCode(card.set);
+    const num = normalizeCollectorNumber(card.collectorNumber ?? (card as any).collector_number);
+    const nameNorm = normalizeCardName(card.name);
+    const printNorm = normalizeCardName(card.printed_name || card.printedName || card.flavor_name || card.flavorName);
+    const canonName = resolveCanonicalName(nameNorm) || resolveCanonicalName(printNorm);
+    const canonPrint = printNorm ? resolveCanonicalName(printNorm) : '';
 
-    // Find existing matching card in the same binder
-    const existingIdx = result.findIndex(
-      (c) => (c.binderId || 'binder-main') === binderId && isSameCardVersionAndFinish(c, card)
-    );
+    const scryMapKey = scryId ? `${binderId}::${finishKey}::${scryId}` : '';
+    const printingMapKey = (canonName && set && num) ? `${binderId}::${finishKey}::${canonName}::${set}::${num}` : '';
+
+    let existingIdx = -1;
+
+    // 1. O(1) lookup by Scryfall ID + binder + finish
+    if (scryMapKey) {
+      const idx = byScryfallKey.get(scryMapKey);
+      if (idx !== undefined) existingIdx = idx;
+    }
+
+    // 2. O(1) lookup by canonical name + set + collector number + binder + finish
+    if (existingIdx < 0 && printingMapKey) {
+      const idx = byPrintingKey.get(printingMapKey);
+      if (idx !== undefined) existingIdx = idx;
+    }
+
+    // 3. Tiny bucket fallback (only other printings of the exact same card name in the same binder/finish)
+    if (existingIdx < 0) {
+      const bucketKeys: string[] = [];
+      if (canonName) bucketKeys.push(`${binderId}::${finishKey}::${canonName}`);
+      if (canonPrint && canonPrint !== canonName) bucketKeys.push(`${binderId}::${finishKey}::${canonPrint}`);
+
+      for (const bk of bucketKeys) {
+        const bucket = byNameBucket.get(bk);
+        if (!bucket) continue;
+        for (const idx of bucket) {
+          if (isSameCardVersionAndFinish(result[idx], card)) {
+            existingIdx = idx;
+            break;
+          }
+        }
+        if (existingIdx >= 0) break;
+      }
+
+      if (existingIdx < 0 && !canonName && unnamedBucket.length > 0) {
+        for (const idx of unnamedBucket) {
+          if ((result[idx].binderId || 'binder-main') === binderId && isSameCardVersionAndFinish(result[idx], card)) {
+            existingIdx = idx;
+            break;
+          }
+        }
+      }
+    }
 
     if (existingIdx >= 0) {
       const existing = result[existingIdx];
-      result[existingIdx] = {
+      const merged: CollectionCard = {
         ...existing,
         ...card,
         id: existing.id, // preserve stable primary card id
@@ -238,13 +355,42 @@ export function combineCollectionCards(cards: CollectionCard[]): CollectionCard[
         condition: existing.condition || card.condition || 'NM',
         isFoil: Boolean(existing.isFoil || card.isFoil),
       };
+      result[existingIdx] = merged;
+      if (scryMapKey && !byScryfallKey.has(scryMapKey)) byScryfallKey.set(scryMapKey, existingIdx);
+      if (printingMapKey && !byPrintingKey.has(printingMapKey)) byPrintingKey.set(printingMapKey, existingIdx);
     } else {
+      const newIdx = result.length;
       result.push({
         ...card,
         binderId,
         quantity: qty,
-        isFoil: Boolean(card.isFoil),
+        isFoil,
       });
+
+      if (scryMapKey) byScryfallKey.set(scryMapKey, newIdx);
+      if (printingMapKey) byPrintingKey.set(printingMapKey, newIdx);
+
+      if (canonName) {
+        const bk = `${binderId}::${finishKey}::${canonName}`;
+        let bucket = byNameBucket.get(bk);
+        if (!bucket) {
+          bucket = [];
+          byNameBucket.set(bk, bucket);
+        }
+        bucket.push(newIdx);
+      } else {
+        unnamedBucket.push(newIdx);
+      }
+
+      if (canonPrint && canonPrint !== canonName) {
+        const bk = `${binderId}::${finishKey}::${canonPrint}`;
+        let bucket = byNameBucket.get(bk);
+        if (!bucket) {
+          bucket = [];
+          byNameBucket.set(bk, bucket);
+        }
+        bucket.push(newIdx);
+      }
     }
   }
 
@@ -261,17 +407,40 @@ export function combineBatchScannedCards<T extends { card: any; isFoil: boolean;
   if (!Array.isArray(batchCards) || batchCards.length <= 1) return batchCards || [];
 
   const result: T[] = [];
+  const byScryfallKey = new Map<string, number>();
+  const byNameBucket = new Map<string, number[]>();
 
   for (const item of batchCards) {
     if (!item || !item.card) continue;
     const qty = typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 1;
+    const finishKey = item.isFoil ? '1' : '0';
+    const scryId = String(item.card.scryfallId || item.card.scryfall_id || (isUuidString(item.card.id) ? item.card.id : '')).trim().toLowerCase();
+    const scryMapKey = scryId ? `${finishKey}::${scryId}` : '';
+    const canonName = resolveCanonicalName(item.card.name);
+    const bucketKey = `${finishKey}::${canonName}`;
 
-    const existingIdx = result.findIndex((existing) =>
-      isSameCardVersionAndFinish(
-        { ...existing.card, isFoil: existing.isFoil },
-        { ...item.card, isFoil: item.isFoil }
-      )
-    );
+    let existingIdx = -1;
+    if (scryMapKey) {
+      const idx = byScryfallKey.get(scryMapKey);
+      if (idx !== undefined) existingIdx = idx;
+    }
+
+    if (existingIdx < 0) {
+      const bucket = byNameBucket.get(bucketKey);
+      if (bucket) {
+        for (const idx of bucket) {
+          if (
+            isSameCardVersionAndFinish(
+              { ...result[idx].card, isFoil: result[idx].isFoil },
+              { ...item.card, isFoil: item.isFoil }
+            )
+          ) {
+            existingIdx = idx;
+            break;
+          }
+        }
+      }
+    }
 
     if (existingIdx >= 0) {
       const existing = result[existingIdx];
@@ -281,11 +450,20 @@ export function combineBatchScannedCards<T extends { card: any; isFoil: boolean;
         timestamp: Math.max(existing.timestamp || 0, item.timestamp || 0),
         scanEngine: item.scanEngine || existing.scanEngine,
       };
+      if (scryMapKey && !byScryfallKey.has(scryMapKey)) byScryfallKey.set(scryMapKey, existingIdx);
     } else {
+      const newIdx = result.length;
       result.push({
         ...item,
         quantity: qty,
       });
+      if (scryMapKey) byScryfallKey.set(scryMapKey, newIdx);
+      let bucket = byNameBucket.get(bucketKey);
+      if (!bucket) {
+        bucket = [];
+        byNameBucket.set(bucketKey, bucket);
+      }
+      bucket.push(newIdx);
     }
   }
 

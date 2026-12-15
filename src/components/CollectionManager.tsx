@@ -968,7 +968,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
             )}
             <span className="text-xs text-slate-500 shrink-0">
               {selectedBinderFilter !== 'all'
-                ? `(${collection.filter((c) => (c.binderId || 'binder-main') === selectedBinderFilter).length} cards)`
+                ? `(${binderFilteredCollection.length} cards)`
                 : `(${binders.length} ${binders.length === 1 ? 'binder' : 'binders'})`}
             </span>
           </div>

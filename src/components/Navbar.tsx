@@ -19,6 +19,7 @@ interface NavbarProps {
   decks: Deck[];
   collection: CollectionCard[];
   binders?: Binder[];
+  isLoadingBinders?: boolean;
   activeDeck: Deck | null;
   onSelectActiveDeck: (deck: Deck) => void;
   user?: UserDto | null;
@@ -32,6 +33,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   decks,
   collection: _collection,
   binders = [],
+  isLoadingBinders = false,
   activeDeck: _activeDeck,
   onSelectActiveDeck: _onSelectActiveDeck,
   user,
@@ -100,7 +102,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 }`}
               >
                 <Bookmark className="w-3.5 h-3.5" />
-                <span>Binders ({binders.length})</span>
+                <span>{isLoadingBinders && binders.length === 0 ? 'Binders' : `Binders (${binders.length})`}</span>
               </button>
 
               <button
@@ -210,7 +212,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             }`}
           >
             <Bookmark className="w-4 h-4" />
-            <span>Binders ({binders.length})</span>
+            <span>{isLoadingBinders && binders.length === 0 ? 'Binders' : `Binders (${binders.length})`}</span>
           </button>
 
 

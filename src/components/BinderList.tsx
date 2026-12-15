@@ -1,7 +1,7 @@
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ConfirmModal } from './ConfirmModal';
-import { Bookmark, Search, FolderPlus, Trash2, X, ExternalLink, Upload, Pencil, Check } from 'lucide-react';
+import { Bookmark, Search, FolderPlus, Trash2, X, ExternalLink, Upload, Pencil, Check, Loader2 } from 'lucide-react';
 import { Binder } from '../types/mtg';
 import { BinderImportModal } from './BinderImportModal';
 import { ScrollToTopButton } from './ScrollToTopButton';
@@ -9,6 +9,7 @@ import { scrollToTop } from '../utils/scrollUtils';
 
 interface BinderListProps {
   binders: Binder[];
+  isLoading?: boolean;
   onSelectBinder: (binder: Binder) => void;
   onCreateBinder: (name: string, description?: string) => void;
   onRenameBinder?: (binderId: string, newName: string) => Promise<void> | void;
@@ -17,6 +18,7 @@ interface BinderListProps {
 
 export const BinderList: React.FC<BinderListProps> = ({
   binders,
+  isLoading = false,
   onSelectBinder,
   onCreateBinder,
   onRenameBinder,
@@ -41,6 +43,7 @@ export const BinderList: React.FC<BinderListProps> = ({
   }, [binders, searchQuery]);
 
   useEffect(() => {
+    if (isLoading) return;
     console.log(`[BinderList] 📁 State check: ${binders.length} total binder(s), ${filteredBinders.length} matching filter.`, {
       totalBinders: binders.length,
       filteredBinders: filteredBinders.length,
@@ -52,7 +55,7 @@ export const BinderList: React.FC<BinderListProps> = ({
     } else if (filteredBinders.length === 0) {
       console.warn(`[BinderList] ⚠️ Showing "No binders found": all ${binders.length} binder(s) were filtered out by search query "${searchQuery}".`);
     }
-  }, [binders, filteredBinders.length, searchQuery]);
+  }, [binders, filteredBinders.length, searchQuery, isLoading]);
 
   const startRenaming = (binder: Binder, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -115,7 +118,13 @@ export const BinderList: React.FC<BinderListProps> = ({
         </div>
       </div>
 
-      {filteredBinders.length > 0 ? (
+      {isLoading && binders.length === 0 ? (
+        <div className="flex flex-col items-center justify-center p-12 bg-slate-900/50 border border-slate-800 rounded-2xl">
+          <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mb-3" />
+          <h3 className="text-base font-bold text-slate-300">Loading binders...</h3>
+          <p className="text-xs text-slate-500 mt-1">Fetching your binders from the database.</p>
+        </div>
+      ) : filteredBinders.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {filteredBinders.map((binder) => {
             const isRenaming = renamingBinderId === binder.id;
@@ -230,6 +239,7 @@ export const BinderList: React.FC<BinderListProps> = ({
                       onClick={(e) => {
                         if (!e.ctrlKey && !e.metaKey && e.button === 0) {
                           e.preventDefault();
+                          e.stopPropagation();
                           scrollToTop();
                           onSelectBinder(binder);
                         }
