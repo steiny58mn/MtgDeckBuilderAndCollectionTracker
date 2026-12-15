@@ -39,6 +39,7 @@ import { ScrollToTopButton } from './ScrollToTopButton';
 import { CommanderDeckCount, CardSynergyPercentage } from './EdhrecStats';
 import { SearchCardTile } from './SearchCardTile';
 import { BinderSyncIndicator } from './BinderSyncIndicator';
+import { getCardNames, getAutocompleteSubtitleHint } from '../utils/cardNameUtils';
 import { 
   getDeckCommander, 
   isCardLegalInCommander, 
@@ -496,7 +497,7 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
     for (let i = 0; i < activeDeck.cards.length; i++) {
       const c = activeDeck.cards[i];
       if (!c) continue;
-      const cleanName = c.name.split(' // ')[0].trim().toLowerCase();
+      const cleanName = (getCardNames(c).oracleName || c.name || '').split(' // ')[0].trim().toLowerCase();
       let entry = map.get(cleanName);
       if (!entry) {
         entry = { total: 0, main: 0, sideboard: 0, maybeboard: 0, commander: 0 };
@@ -515,14 +516,14 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   // Helper to get count of copies of card currently in active deck (across all categories: main, sideboard, maybeboard, commander)
   const getDeckCopies = (card: ScryfallCard): number => {
     if (!activeDeck) return 0;
-    const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
+    const cleanName = (getCardNames(card).oracleName || card.name || '').split(' // ')[0].trim().toLowerCase();
     return deckCountsIndex.get(cleanName)?.total || 0;
   };
 
   // Helper to get count of copies of card in a specific category
   const getDeckCopiesByCategory = (card: ScryfallCard, category: DeckCategory): number => {
     if (!activeDeck) return 0;
-    const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
+    const cleanName = (getCardNames(card).oracleName || card.name || '').split(' // ')[0].trim().toLowerCase();
     const entry = deckCountsIndex.get(cleanName);
     if (!entry) return 0;
     return entry[category] || 0;
@@ -801,7 +802,9 @@ const displayedCards = useMemo(() => {
         if (cmcA !== cmcB) {
           return sortDir === 'desc' ? cmcB - cmcA : cmcA - cmcB;
         }
-        return a.name.localeCompare(b.name);
+        const nameA = getCardNames(a).actualName || a.name;
+        const nameB = getCardNames(b).actualName || b.name;
+        return nameA.localeCompare(nameB);
       });
     } else if (sortBy === 'usd') {
       list = [...list].sort((a, b) => {
@@ -811,7 +814,9 @@ const displayedCards = useMemo(() => {
       });
     } else if (sortBy === 'name') {
       list = [...list].sort((a, b) => {
-        return sortDir === 'desc' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
+        const nameA = getCardNames(a).actualName || a.name;
+        const nameB = getCardNames(b).actualName || b.name;
+        return sortDir === 'desc' ? nameB.localeCompare(nameA) : nameA.localeCompare(nameB);
       });
     }
 
@@ -1140,7 +1145,7 @@ const displayedCards = useMemo(() => {
           if (priorityA !== priorityB) {
             return sortDir === 'desc' ? priorityB - priorityA : priorityA - priorityB;
           }
-          return a.name.localeCompare(b.name);
+          return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
         });
       }
 
@@ -1155,8 +1160,10 @@ const displayedCards = useMemo(() => {
         }
         if (stats && stats.cardMap) {
           processedData.sort((a, b) => {
-            const aVal = stats.cardMap.get(a.name.toLowerCase()) || 0;
-            const bVal = stats.cardMap.get(b.name.toLowerCase()) || 0;
+            const aKey = (getCardNames(a).oracleName || a.name).toLowerCase();
+            const bKey = (getCardNames(b).oracleName || b.name).toLowerCase();
+            const aVal = stats.cardMap.get(aKey) || 0;
+            const bVal = stats.cardMap.get(bKey) || 0;
             if (aVal !== bVal) {
               return sortDir === 'asc' ? aVal - bVal : bVal - aVal;
             }
@@ -1171,24 +1178,25 @@ const displayedCards = useMemo(() => {
           if (aRank !== bRank) {
             return sortDir === 'asc' ? bRank - aRank : aRank - bRank;
           }
-          return a.name.localeCompare(b.name);
+          return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
         });
       }
 
 
       if (currentAbort.signal.aborted) return;
 
-      // When building a deck (!isBinderContext), strictly ensure unique cards (only first print per name)
+      // When building a deck (!isBinderContext), keep one entry per actual printed/display name
+      // so UB cards (e.g. E. Honda, Sumo Champion) and In-Universe cards (e.g. Baldin, Century Herdmaster) both appear
       if (!isBinderContext) {
         const seenNames = new Set<string>();
         if (append) {
           for (const card of results) {
-            const clean = (card.name || '').toLowerCase().trim();
+            const clean = (getCardNames(card).actualName || card.name || '').toLowerCase().trim();
             if (clean) seenNames.add(clean);
           }
         }
         processedData = processedData.filter((card) => {
-          const clean = (card.name || '').toLowerCase().trim();
+          const clean = (getCardNames(card).actualName || card.name || '').toLowerCase().trim();
           if (!clean || seenNames.has(clean)) return false;
           seenNames.add(clean);
           return true;
@@ -1201,7 +1209,9 @@ const displayedCards = useMemo(() => {
 
         if (sortBy === 'name') {
           processedData.sort((a, b) => {
-            return sortDir === 'desc' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
+            const nameA = getCardNames(a).actualName || a.name;
+            const nameB = getCardNames(b).actualName || b.name;
+            return sortDir === 'desc' ? nameB.localeCompare(nameA) : nameA.localeCompare(nameB);
           });
         } else if (sortBy === 'cmc') {
           processedData.sort((a, b) => {
@@ -1210,7 +1220,7 @@ const displayedCards = useMemo(() => {
             if (cmcA !== cmcB) {
               return sortDir === 'desc' ? cmcB - cmcA : cmcA - cmcB;
             }
-            return a.name.localeCompare(b.name);
+            return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
           });
         } else if (sortBy === 'usd') {
           processedData.sort((a, b) => {
@@ -1230,7 +1240,12 @@ const displayedCards = useMemo(() => {
 
           if (reqWords.length > 0) {
             processedData = processedData.filter((card) => {
+              const resolvedNames = getCardNames(card);
               const fullCardText = (
+                (resolvedNames.actualName || '') +
+                ' ' +
+                (resolvedNames.oracleName || '') +
+                ' ' +
                 (card.name || '') +
                 ' ' +
                 (card.type_line || '') +
@@ -1957,6 +1972,7 @@ const displayedCards = useMemo(() => {
             >
               {autocompleteItems.map((item, idx) => {
                 const isActiveOpt = idx === activeAutocompleteIndex;
+                const hint = getAutocompleteSubtitleHint(item);
                 return (
                   <button
                     key={item}
@@ -1974,14 +1990,21 @@ const displayedCards = useMemo(() => {
                       setActiveAutocompleteIndex(-1);
                       executeSearch(1, false, newTerm);
                     }}
-                    className={`w-full text-left px-4 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                    className={`w-full text-left px-4 py-2 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isActiveOpt
                         ? 'bg-fuchsia-600/25 text-white font-semibold border-l-2 border-fuchsia-400'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white border-l-2 border-transparent'
                     }`}
                   >
-                    <span>{item}</span>
-                    <ChevronRight className={`w-3.5 h-3.5 ${isActiveOpt ? 'text-fuchsia-300' : 'text-slate-500'}`} />
+                    <span className="truncate">{item}</span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {hint && (
+                        <span className="text-[10px] text-slate-400 italic font-normal hidden sm:inline">
+                          {hint}
+                        </span>
+                      )}
+                      <ChevronRight className={`w-3.5 h-3.5 ${isActiveOpt ? 'text-fuchsia-300' : 'text-slate-500'}`} />
+                    </span>
                   </button>
                 );
               })}
@@ -2657,8 +2680,8 @@ const displayedCards = useMemo(() => {
                 isCommanderDeck={isCommanderDeck}
                 hasCommander={hasCommander}
                 commanderName={commanderInfo?.commanderName || undefined}
-                primaryCommanderCard={commanderInfo.commanderCards[0]}
-                commanderCount={commanderInfo.commanderCards.length}
+                primaryCommanderCard={commanderInfo?.commanderCards?.[0]}
+                commanderCount={commanderInfo?.commanderCards?.length ?? 0}
                 commanderColorIdentity={commanderColorIdentity}
                 initialTargetCategory={initialTargetCategory}
                 deckCopies={deckCopies}

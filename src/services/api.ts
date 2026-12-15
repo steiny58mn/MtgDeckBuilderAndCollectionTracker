@@ -4,7 +4,20 @@ import { getApiBaseUrl, apiFetch, DEFAULT_PROD_API_URL } from '../config/apiConf
 import { GamechangerService } from './gamechangerService';
 import { getPartnerApiQuery, getCardPartnerInfo, getCandidatePartnerNames, filterAvailablePartners, sortCardsByName, setCardCacheLookup } from '../utils/deckUtils';
 import { filterPaperCardsOnly, isDigitalOnlyCard } from '../utils/cardUtils';
-import { KNOWN_CONSPIRACY_NAMES, isConspiracyCardName, KNOWN_CARD_TYPES, getKnownCardType, getCanonicalCardName, normalizeCardQuotes, stripCardQuotes } from '../utils/cardNameUtils';
+import {
+  KNOWN_CONSPIRACY_NAMES,
+  isConspiracyCardName,
+  KNOWN_CARD_TYPES,
+  getKnownCardType,
+  getCanonicalCardName,
+  normalizeCardQuotes,
+  stripCardQuotes,
+  getCardNames,
+  findMatchingCrossoverPairs,
+  getCrossoverCounterpartInfo,
+  UNOFFICIAL_TO_ORACLE,
+  ORACLE_TO_UNOFFICIAL,
+} from '../utils/cardNameUtils';
 
 export function getFrostpointBaseUrl(): string {
   const url = getApiBaseUrl();
@@ -298,6 +311,184 @@ function persistLocalCards() {
   }, 800);
 }
 
+const registerCardInLocalCache = (card: ScryfallCard) => {
+  if (!card || !card.name) return;
+  if (card.id) cardByIdCache.set(card.id, card);
+
+  const names = getCardNames(card);
+  const actualLower = (names.actualName || card.name).toLowerCase().trim();
+  const oracleLower = (names.oracleName || card.name).toLowerCase().trim();
+  const rawLower = card.name.toLowerCase().trim();
+
+  if (actualLower) {
+    localCardCache.set(actualLower, card);
+    const actualFront = actualLower.split(/\s*\/\/\s*/)[0].trim();
+    if (actualFront) localCardCache.set(actualFront, card);
+  }
+
+  // Only index under raw/oracle name if not already populated or if this card IS the In-Universe printing
+  if (rawLower && (!names.hasAlternateName || actualLower === rawLower || !localCardCache.has(rawLower))) {
+    localCardCache.set(rawLower, card);
+  }
+  if (oracleLower && (actualLower === oracleLower || !localCardCache.has(oracleLower))) {
+    localCardCache.set(oracleLower, card);
+  }
+};
+
+const extractSearchNameAndFilters = (rawQuery: string): { nameTarget: string; filterClauses: string } => {
+  const q = rawQuery.trim();
+  if (!q) return { nameTarget: '', filterClauses: '' };
+
+  // 1. Exact name prefix: !"Card Name" [filters...]
+  const exactMatch = q.match(/^!\s*"([^"]+)"\s*(.*)$/);
+  if (exactMatch) {
+    return {
+      nameTarget: exactMatch[1].trim(),
+      filterClauses: exactMatch[2].trim(),
+    };
+  }
+
+  // 2. CardSearchView multi-word wrapper: ((Foo Bar) or (o:Foo o:Bar)) [filters...]
+  const multiWordMatch = q.match(/^\(\(([^()]+)\)\s+or\s+\((?:[^()]|\([^()]*\))*\)\)\s*(.*)$/i);
+  if (multiWordMatch) {
+    return {
+      nameTarget: multiWordMatch[1].trim().replace(/^["']|["']$/g, ''),
+      filterClauses: multiWordMatch[2].trim(),
+    };
+  }
+
+  // 3. Leading plain tokens before Scryfall syntax operators
+  const operatorMatch = q.match(/\s+(?:not:|game:|f:|format:|banned:|id<=|identity<=|ci<=|id:|type:|t:|c:|c>=|c<=|color:|cmc[<>=]|mana:|o:|oracle:|rarity:|is:|\()/i);
+  if (operatorMatch && operatorMatch.index !== undefined) {
+    const head = q.slice(0, operatorMatch.index).trim();
+    const tail = q.slice(operatorMatch.index).trim();
+    if (head && !/[:><=]/.test(head) && !head.startsWith('(')) {
+      return {
+        nameTarget: head.replace(/^["']|["']$/g, '').trim(),
+        filterClauses: tail,
+      };
+    }
+    return { nameTarget: '', filterClauses: q };
+  }
+
+  if (!/[:><=]/.test(q) && !q.startsWith('(')) {
+    return { nameTarget: q.replace(/^["']|["']$/g, '').trim(), filterClauses: '' };
+  }
+
+  return { nameTarget: '', filterClauses: q };
+};
+
+const dedupeCardsForUnique = (cards: ScryfallCard[], unique?: string): ScryfallCard[] => {
+  if (unique === 'prints') {
+    const seenIds = new Set<string>();
+    return cards.filter((card) => {
+      const id = (card.id || '').toLowerCase();
+      if (!id) return true;
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    });
+  }
+
+  const seenNames = new Set<string>();
+  return cards.filter((card) => {
+    const names = getCardNames(card);
+    const clean = (names.actualName || card.name || '').toLowerCase().trim();
+    if (!clean || seenNames.has(clean)) return false;
+    seenNames.add(clean);
+    return true;
+  });
+};
+
+const fetchCounterpartPrintsViaCollection = async (
+  cards: ScryfallCard[],
+  signal?: AbortSignal
+): Promise<ScryfallCard[]> => {
+  const existingActualNames = new Set<string>(
+    cards.map((c) => (getCardNames(c).actualName || c.name || '').toLowerCase().trim()).filter(Boolean)
+  );
+
+  const identifiers: Array<{ set?: string; collector_number?: string; name?: string }> = [];
+  const seenIdKeys = new Set<string>();
+
+  for (const card of cards) {
+    if (identifiers.length >= 25) break;
+    const names = getCardNames(card);
+    const info =
+      getCrossoverCounterpartInfo(names.actualName) ||
+      getCrossoverCounterpartInfo(names.oracleName) ||
+      getCrossoverCounterpartInfo(card.name);
+    if (!info || !info.counterpartName) continue;
+
+    const counterpartLower = info.counterpartName.toLowerCase().trim();
+    const counterpartFrontLower = counterpartLower.split(/\s*\/\/\s*/)[0].trim();
+    if (existingActualNames.has(counterpartLower) || existingActualNames.has(counterpartFrontLower)) {
+      continue;
+    }
+
+    if (info.isOracle && info.setCode && info.collectorNumber) {
+      const key = `${info.setCode}:${info.collectorNumber}`;
+      if (!seenIdKeys.has(key)) {
+        seenIdKeys.add(key);
+        identifiers.push({ set: info.setCode, collector_number: info.collectorNumber });
+      }
+    } else if (info.isUnofficial && info.oracleName) {
+      const oracleFront = info.oracleName.split(/\s*\/\/\s*/)[0].trim();
+      const key = `name:${oracleFront.toLowerCase()}`;
+      if (!seenIdKeys.has(key)) {
+        seenIdKeys.add(key);
+        identifiers.push({ name: oracleFront });
+      }
+    }
+  }
+
+  if (identifiers.length === 0) return cards;
+
+  try {
+    const res = await fetch('https://api.scryfall.com/cards/collection', {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ identifiers }),
+    });
+    if (!res.ok) return cards;
+    const json = await res.json();
+    if (!Array.isArray(json?.data) || json.data.length === 0) return cards;
+
+    const fetched = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
+    if (fetched.length === 0) return cards;
+
+    // Interleave each fetched counterpart directly after its matching card
+    const byOracle = new Map<string, ScryfallCard[]>();
+    for (const f of fetched) {
+      const oKey = (getCardNames(f).oracleName || f.name || '').split(/\s*\/\/\s*/)[0].trim().toLowerCase();
+      if (!byOracle.has(oKey)) byOracle.set(oKey, []);
+      byOracle.get(oKey)!.push(f);
+    }
+
+    const combined: ScryfallCard[] = [];
+    const addedIds = new Set<string>();
+    for (const c of cards) {
+      if (c.id) addedIds.add(c.id);
+      combined.push(c);
+      const oKey = (getCardNames(c).oracleName || c.name || '').split(/\s*\/\/\s*/)[0].trim().toLowerCase();
+      const counterparts = byOracle.get(oKey);
+      if (counterparts) {
+        for (const cp of counterparts) {
+          if (!cp.id || !addedIds.has(cp.id)) {
+            if (cp.id) addedIds.add(cp.id);
+            combined.push(cp);
+          }
+        }
+        byOracle.delete(oKey);
+      }
+    }
+    return combined;
+  } catch {
+    return cards;
+  }
+};
+
 export async function searchCards(options: SearchOptions): Promise<SearchResult> {
   const { query, order = 'name', dir = 'auto', page = 1, unique, signal } = options;
   const trimmed = query.trim();
@@ -305,7 +496,7 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
     return { data: [], total_cards: 0, has_more: false };
   }
 
-  const cacheKey = `search-${trimmed.toLowerCase()}-${order}-${dir}-${page}-${unique || ''}`;
+  const cacheKey = `search-v2-${trimmed.toLowerCase()}-${order}-${dir}-${page}-${unique || ''}`;
   let cachedData = await getFromBrowserCache(cacheKey);
   if (!cachedData && fallbackCache.has(cacheKey)) {
     cachedData = fallbackCache.get(cacheKey);
@@ -319,6 +510,71 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
     const scryfallOrder = ((order as any) === 'synergy' || (order as any) === 'commander_decks' || (order as any) === 'category') ? 'edhrec' : (order || 'name');
     const scryfallDir = dir && dir !== 'auto' ? dir : 'auto';
     const paperQuery = (trimmed.includes('game:paper') || trimmed.includes('not:digital')) ? trimmed : `${trimmed} game:paper not:digital`;
+
+    const { nameTarget, filterClauses } = extractSearchNameAndFilters(trimmed);
+    const matchedPairs = page === 1 && nameTarget.length >= 2 ? findMatchingCrossoverPairs(nameTarget) : [];
+    const targetInfo = nameTarget ? getCrossoverCounterpartInfo(nameTarget) : null;
+    const isExactCrossoverQuery = Boolean(trimmed.startsWith('!') && targetInfo);
+
+    // Fetch crossover pair prints cleanly with active filterClauses when user searches e.g. "E. Honda" or "Baldin"
+    let crossoverPrints: ScryfallCard[] = [];
+    if (page === 1 && matchedPairs.length > 0 && matchedPairs.length <= 6) {
+      const oracleClauses = matchedPairs
+        .map((pair) => `!"${pair.oracleName.split(/\s*\/\/\s*/)[0].trim()}"`)
+        .filter(Boolean);
+      const uniqueOracleClauses = Array.from(new Set(oracleClauses));
+      if (uniqueOracleClauses.length > 0) {
+        const nameExpr = uniqueOracleClauses.length === 1 ? uniqueOracleClauses[0] : `(${uniqueOracleClauses.join(' or ')})`;
+        const cleanFilters = filterClauses
+          .replace(/\bgame:paper\b/gi, '')
+          .replace(/\bnot:digital\b/gi, '')
+          .trim();
+        const crossoverQuery = [nameExpr, cleanFilters, 'game:paper', 'not:digital'].filter(Boolean).join(' ');
+        const crossoverUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(crossoverQuery)}&unique=prints&order=released&dir=desc`;
+        try {
+          const cRes = await fetch(crossoverUrl, { signal, headers: { 'Accept': 'application/json' } });
+          if (cRes.ok) {
+            const cJson = await cRes.json();
+            if (Array.isArray(cJson?.data) && cJson.data.length > 0) {
+              crossoverPrints = filterPaperCardsOnly(cJson.data.map(normalizeFrostpointCard));
+            }
+          }
+        } catch (cErr: any) {
+          if (signal?.aborted || cErr?.name === 'AbortError') {
+            return { data: [], total_cards: 0, has_more: false };
+          }
+        }
+      }
+    }
+
+    // If user clicked an exact crossover/oracle autocomplete item (e.g. !"E. Honda, Sumo Champion" or !"Baldin, Century Herdmaster")
+    // and crossoverPrints resolved all printings cleanly (both UB + In-Universe), return them ordered nicely!
+    if (isExactCrossoverQuery && crossoverPrints.length > 0) {
+      const targetLower = nameTarget.toLowerCase();
+      const sortedPrints = [...crossoverPrints].sort((a, b) => {
+        const aName = (getCardNames(a).actualName || a.name).toLowerCase();
+        const bName = (getCardNames(b).actualName || b.name).toLowerCase();
+        const aExact = aName === targetLower || aName.split(/\s*\/\/\s*/)[0].trim() === targetLower ? 0 : 1;
+        const bExact = bName === targetLower || bName.split(/\s*\/\/\s*/)[0].trim() === targetLower ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        return 0;
+      });
+      const finalCards = dedupeCardsForUnique(sortedPrints, unique);
+      for (const card of finalCards) {
+        registerCardInLocalCache(card);
+      }
+      persistLocalCards();
+
+      const result: SearchResult = {
+        data: finalCards,
+        total_cards: finalCards.length,
+        has_more: false,
+      };
+      fallbackCache.set(cacheKey, result);
+      await putToBrowserCache(cacheKey, result);
+      return result;
+    }
+
     const scryfallUrl = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(paperQuery)}&page=${page}&order=${scryfallOrder}&dir=${scryfallDir}${unique === 'prints' ? '&unique=prints' : ''}`;
 
     const scryfallRes = await fetch(scryfallUrl, {
@@ -328,28 +584,33 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
 
     if (scryfallRes.ok) {
       const sJson = await scryfallRes.json();
-      if (sJson.data && Array.isArray(sJson.data) && sJson.data.length > 0) {
-        let normalized = filterPaperCardsOnly(sJson.data.map(normalizeFrostpointCard));
+      let normalized = filterPaperCardsOnly((sJson.data || []).map(normalizeFrostpointCard));
+
+      if (crossoverPrints.length > 0) {
+        const nameTargetLower = nameTarget.toLowerCase();
+        const orderedCrossover = [...crossoverPrints].sort((a, b) => {
+          const aName = (getCardNames(a).actualName || a.name).toLowerCase();
+          const bName = (getCardNames(b).actualName || b.name).toLowerCase();
+          const aMatch = aName.includes(nameTargetLower) ? 0 : 1;
+          const bMatch = bName.includes(nameTargetLower) ? 0 : 1;
+          return aMatch - bMatch;
+        });
+        normalized = [...orderedCrossover, ...normalized];
+      }
+
+      if (normalized.length > 0) {
         if (unique !== 'prints') {
-          const seenNames = new Set<string>();
-          normalized = normalized.filter((card: ScryfallCard) => {
-            const clean = (card.name || '').toLowerCase().trim();
-            if (!clean || seenNames.has(clean)) return false;
-            seenNames.add(clean);
-            return true;
-          });
+          normalized = await fetchCounterpartPrintsViaCollection(normalized, signal);
         }
+        normalized = dedupeCardsForUnique(normalized, unique);
         for (const card of normalized) {
-          if (card.name) {
-            localCardCache.set(card.name.toLowerCase().trim(), card);
-            if (card.id) cardByIdCache.set(card.id, card);
-          }
+          registerCardInLocalCache(card);
         }
         persistLocalCards();
 
         const result: SearchResult = {
           data: normalized,
-          total_cards: sJson.total_cards || normalized.length,
+          total_cards: Math.max(sJson.total_cards || 0, normalized.length),
           has_more: Boolean(sJson.has_more),
           next_page: sJson.next_page,
         };
@@ -357,6 +618,31 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
         await putToBrowserCache(cacheKey, result);
         return result;
       }
+    } else if (crossoverPrints.length > 0) {
+      // Scryfall returned 404 on plain unofficial query like ((E. Honda) or (o:E. o:Honda)),
+      // so return the resolved crossover + In-Universe printings directly!
+      const nameTargetLower = nameTarget.toLowerCase();
+      const sortedCrossover = [...crossoverPrints].sort((a, b) => {
+        const aName = (getCardNames(a).actualName || a.name).toLowerCase();
+        const bName = (getCardNames(b).actualName || b.name).toLowerCase();
+        const aMatch = aName.includes(nameTargetLower) ? 0 : 1;
+        const bMatch = bName.includes(nameTargetLower) ? 0 : 1;
+        return aMatch - bMatch;
+      });
+      const normalized = dedupeCardsForUnique(sortedCrossover, unique);
+      for (const card of normalized) {
+        registerCardInLocalCache(card);
+      }
+      persistLocalCards();
+
+      const result: SearchResult = {
+        data: normalized,
+        total_cards: normalized.length,
+        has_more: false,
+      };
+      fallbackCache.set(cacheKey, result);
+      await putToBrowserCache(cacheKey, result);
+      return result;
     }
   } catch (sErr: any) {
     if (signal?.aborted || sErr?.name === 'AbortError') {
@@ -396,7 +682,8 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
       queryObj.unique = unique;
     }
     if (cleanSearchTerm) {
-      queryObj.name = cleanSearchTerm;
+      const mappedOracle = UNOFFICIAL_TO_ORACLE[cleanSearchTerm];
+      queryObj.name = mappedOracle || cleanSearchTerm;
     }
 
     const fMatch = trimmed.match(/\b(?:f|format):([a-z0-9_-]+)/i);
@@ -442,20 +729,9 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
       const json = await res.json();
       if (json.data && Array.isArray(json.data) && json.data.length > 0) {
         let normalized = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
-        if (unique !== 'prints') {
-          const seenNames = new Set<string>();
-          normalized = normalized.filter((card) => {
-            const clean = (card.name || '').toLowerCase().trim();
-            if (!clean || seenNames.has(clean)) return false;
-            seenNames.add(clean);
-            return true;
-          });
-        }
+        normalized = dedupeCardsForUnique(normalized, unique);
         for (const card of normalized) {
-          if (card.name) {
-            localCardCache.set(card.name.toLowerCase().trim(), card);
-            if (card.id) cardByIdCache.set(card.id, card);
-          }
+          registerCardInLocalCache(card);
         }
         persistLocalCards();
 
@@ -481,8 +757,11 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
   const matchingCached: ScryfallCard[] = [];
   if (cleanSearchTerm) {
     for (const card of localCardCache.values()) {
-      if (card && card.name && card.name.toLowerCase().includes(cleanSearchTerm)) {
-        if (!matchingCached.some((c) => c.id === card.id || c.name.toLowerCase() === card.name.toLowerCase())) {
+      if (!card || !card.name) continue;
+      const names = getCardNames(card);
+      const haystack = `${names.actualName} ${names.oracleName} ${names.unofficialName || ''} ${card.name}`.toLowerCase();
+      if (haystack.includes(cleanSearchTerm)) {
+        if (!matchingCached.some((c) => c.id === card.id)) {
           matchingCached.push(card);
         }
       }
@@ -490,10 +769,11 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
   }
 
   if (matchingCached.length > 0) {
+    const dedupedCached = dedupeCardsForUnique(matchingCached, unique);
     const result: SearchResult = {
-      data: matchingCached.slice(0, 50),
-      total_cards: matchingCached.length,
-      has_more: matchingCached.length > 50,
+      data: dedupedCached.slice(0, 50),
+      total_cards: dedupedCached.length,
+      has_more: dedupedCached.length > 50,
     };
     return result;
   }
@@ -505,12 +785,41 @@ export async function getAutocomplete(query: string): Promise<string[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  const cacheKey = trimmed.toLowerCase();
+  const cacheKey = `v2:${trimmed.toLowerCase()}`;
   const cached = autocompleteCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < 10 * 60 * 1000) {
     return cached.items;
   }
 
+  const matchedPairs = findMatchingCrossoverPairs(trimmed);
+  const crossoverSuggestions: string[] = [];
+  const looseQuery = trimmed
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`'"]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Order direct matches first, then surface their counterpart right alongside them
+  for (const pair of matchedPairs) {
+    const uClean = pair.unofficialName.split(/\s*\/\/\s*/)[0].trim();
+    const oClean = pair.oracleName.split(/\s*\/\/\s*/)[0].trim();
+    const uLoose = uClean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const oLoose = oClean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+    const uDirect = uLoose.includes(looseQuery);
+    const oDirect = oLoose.includes(looseQuery);
+
+    if (uDirect && !oDirect) {
+      crossoverSuggestions.push(uClean, oClean);
+    } else if (oDirect && !uDirect) {
+      crossoverSuggestions.push(oClean, uClean);
+    } else {
+      crossoverSuggestions.push(uClean, oClean);
+    }
+  }
+
+  let backendItems: string[] = [];
   try {
     const res = await apiFetch('/deckbuilder/cards/autocomplete', {
       query: { q: trimmed },
@@ -518,20 +827,47 @@ export async function getAutocomplete(query: string): Promise<string[]> {
     if (res.ok) {
       const json = await res.json();
       if (Array.isArray(json.data) && json.data.length > 0) {
-        autocompleteCache.set(cacheKey, { items: json.data, timestamp: Date.now() });
-        return json.data;
+        backendItems = json.data;
       }
     }
   } catch (e) {
     console.warn('[CardService] Autocomplete error:', e);
   }
 
-  // Local cache matching if network is slow or offline
-  const localMatches = Array.from(localCardCache.values())
-    .filter((c) => c && c.name && c.name.toLowerCase().includes(cacheKey))
-    .map((c) => c.name)
+  // Also include counterpart names for any oracle card returned by backend autocomplete
+  const backendWithCounterparts: string[] = [];
+  for (const item of backendItems) {
+    backendWithCounterparts.push(item);
+    const info = getCrossoverCounterpartInfo(item);
+    if (info?.counterpartName) {
+      backendWithCounterparts.push(info.counterpartName.split(/\s*\/\/\s*/)[0].trim());
+    }
+  }
+
+  const localMatches = Array.from(new Set(localCardCache.values()))
+    .map((c) => getCardNames(c).actualName || c.name)
+    .filter((name) => name && name.toLowerCase().includes(trimmed.toLowerCase()))
     .slice(0, 20);
-  return localMatches;
+
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const addUnique = (name: string) => {
+    const clean = (name || '').trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    merged.push(clean);
+  };
+
+  for (const s of crossoverSuggestions) addUnique(s);
+  for (const s of backendWithCounterparts) addUnique(s);
+  for (const s of localMatches) addUnique(s);
+
+  const finalItems = merged.slice(0, 20);
+  if (finalItems.length > 0) {
+    autocompleteCache.set(cacheKey, { items: finalItems, timestamp: Date.now() });
+  }
+  return finalItems;
 }
 
 const notFoundCardIds = new Set<string>();
@@ -596,14 +932,19 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
   const clean = cardNameOrId.trim();
   if (!clean) return [];
 
-  const cacheKey = clean.toLowerCase();
+  const mappedOracle =
+    UNOFFICIAL_TO_ORACLE[clean.toLowerCase()] ||
+    UNOFFICIAL_TO_ORACLE[clean.split(/\s*\/\/\s*/)[0].trim().toLowerCase()];
+  const queryName = mappedOracle ? mappedOracle.split(/\s*\/\/\s*/)[0].trim() : clean;
+
+  const cacheKey = queryName.toLowerCase();
   const cached = printsCache.get(cacheKey);
   if (cached && cached.length > 0) {
     return cached;
   }
 
   try {
-    const res = await apiFetch(`/deckbuilder/cards/${encodeURIComponent(clean)}/prints`, {
+    const res = await apiFetch(`/deckbuilder/cards/${encodeURIComponent(queryName)}/prints`, {
       query: { limit: 100 },
     });
     if (res.ok) {
@@ -622,7 +963,7 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
 
   // Fallback to direct Scryfall prints search
   try {
-    const scryUrl = 'https://api.scryfall.com/cards/search?q=%21%22' + encodeURIComponent(clean) + '%22+unique%3Aprints+game%3Apaper+not%3Adigital&order=released&dir=desc';
+    const scryUrl = 'https://api.scryfall.com/cards/search?q=%21%22' + encodeURIComponent(queryName) + '%22+unique%3Aprints+game%3Apaper+not%3Adigital&order=released&dir=desc';
     const sRes = await fetch(scryUrl, {
       headers: { 'Accept': 'application/json' },
     });
@@ -640,7 +981,7 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
     console.warn('[CardService] Scryfall direct prints fallback error:', sErr);
   }
 
-  const existing = localCardCache.get(clean.toLowerCase());
+  const existing = localCardCache.get(queryName.toLowerCase()) || localCardCache.get(clean.toLowerCase());
   return existing ? [existing] : [];
 }
 

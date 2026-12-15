@@ -380,40 +380,46 @@ export function getCanonicalCardName(name: string): string {
  * Maps: unofficial name (lowercase) -> official Oracle name (canonical title).
  */
 export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
-  // Dungeons & Dragons: Honor Among Thieves (SLD)
+  // Dungeons & Dragons: Honor Among Thieves (SLD -> SLX)
   'xenk, paladin unbroken': 'Rashel, Fist of Torm',
-  'edgin, larcenous luteplayer': 'Edgin, Larcenous Luteplayer',
-  'forge, neverwinter charlatan': 'Forge, Neverwinter Charlatan',
-  'holga, relentless rager': 'Holga, Relentless Rager',
-  'simon, wild magic sorcerer': 'Simon, Wild Magic Sorcerer',
-  'doric, nature\'s warden': 'Doric, Nature\'s Warden',
+  'simon, wild magic sorcerer': 'Mathise, Surge Channeler',
+  'forge, neverwinter charlatan': 'Evin, Waterdeep Opportunist',
+  'holga, relentless rager': 'Jurin, Leading the Charge',
+  "doric, nature's warden": 'Casal, Lurkwood Pathfinder // Casal, Pathbreaker Owlbear',
+  "doric, nature's warden // doric, owlbear avenger": 'Casal, Lurkwood Pathfinder // Casal, Pathbreaker Owlbear',
+  'edgin, larcenous lutenist': 'Bohn, Beguiling Balladeer',
+  'edgin, larcenous luteplayer': 'Bohn, Beguiling Balladeer', // Legacy typo fallback
 
-  // Street Fighter (SLD -> SLX)
-  'chun-li, countless kicks': 'Zethi, Arcane Blademaster',
+  // Street Fighter (SLD -> SLX / TDC)
+  'e. honda, sumo champion': 'Baldin, Century Herdmaster',
+  'e. honda, sumo slammer': 'Baldin, Century Herdmaster', // Legacy typo fallback
   'ryu, world warrior': 'Vikya, Scorching Stalwart',
   'ken, burning brawler': 'Aisha of Sparks and Smoke',
-  'guile, sonic soldier': 'Immard, the Stormcleaver',
   'blanka, ferocious friend': 'The Howling Abomination',
+  'chun-li, countless kicks': 'Zethi, Arcane Blademaster',
   'dhalsim, pliable pacifist': 'Tadeas, Juniper Ascendant',
-  'e. honda, sumo slammer': 'Baldin, Century Herdmaster',
+  'guile, sonic soldier': 'Immard, the Stormcleaver',
+  'zangief, the red cyclone': 'Maarika, Brutal Gladiator',
 
   // Stranger Things (SLD -> SLX)
-  'eleven, the mage': 'Cecily, Haunted Mage',
-  'mike, the dungeon master': 'Othelm, Sigardian Outcast',
-  'dustin, gadget genius': 'Hargilde, Kindly Runecrafter',
-  'lucas, the sharpshooter': 'Bjorna, Nightfall Alchemist',
-  'will the wise': 'Wernog, Rider\'s Chaplain',
-  'chief jim hopper': 'Sophina, Spearsage Deserter',
-  'max, the daredevil': 'Elmar, Wyrm Enforcer',
   'mind flayer, the shadow': 'Arvinox, the Mind Flail',
+  'chief jim hopper': 'Sophina, Spearsage Deserter',
+  'dustin, gadget genius': 'Hargilde, Kindly Runechanter',
+  'eleven, the mage': 'Cecily, Haunted Mage',
+  'lucas, the sharpshooter': 'Bjorna, Nightfall Alchemist',
+  'max, the daredevil': 'Elmar, Ulvenwald Informant',
+  'mike, the dungeon master': 'Othelm, Sigardian Outcast',
+  'will the wise': "Wernog, Rider's Chaplain",
+  'hawkins national laboratory': 'Havengul Laboratory // Havengul Mystery',
+  'hawkins national laboratory // the upside down': 'Havengul Laboratory // Havengul Mystery',
 
-  // The Walking Dead (SLD)
-  'rick, steadfast leader': 'Greymond, Avacyn\'s Stalwart',
-  'daryl, hunter of walkers': 'Hans, Wilderness Guide',
-  'glenn, the voice of calm': 'Bjorna, Nightfall Alchemist',
-  'michonne, ruthless survivor': 'Ruthless Survivor',
-  'negan, the cold-blooded': 'Malik, Grim Bauble',
-  'lucille': 'Gisa\'s Favorite Shovel',
+  // The Walking Dead (SLD -> SLX)
+  'rick, steadfast leader': "Greymond, Avacyn's Stalwart",
+  'daryl, hunter of walkers': 'Hansk, Slayer Zealot',
+  'glenn, the voice of calm': 'Gregor, Shrewd Magistrate',
+  'michonne, ruthless survivor': 'Enkira, Hostile Scavenger',
+  'negan, the cold-blooded': 'Malik, Grim Manipulator',
+  'lucille': "Gisa's Favorite Shovel",
 
   // Godzilla Series (IKO)
   'godzilla, king of the monsters': 'Zilortha, Strength Incarnate',
@@ -438,7 +444,7 @@ export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
   'sisters of undying light': 'Markov Purifier',
   'dracula, lord of blood': 'Voldaren Bloodcaster',
   'dracula, the voyager': 'Runo Stromkirk',
-  'dracula\'s tomb': 'Voldaren Estate',
+  "dracula's tomb": 'Voldaren Estate',
   'castle dracula': 'Edgar, Charmed Groom',
   'mina harker': 'Thalia, Guardian of Thraben',
   'jonathan harker': 'Jacob Hauken, Inspector',
@@ -455,64 +461,264 @@ export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
  * Maps: official Oracle name (lowercase) -> default unofficial/crossover name (canonical title)
  */
 export const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
+  // Dungeons & Dragons: Honor Among Thieves
   'rashel, fist of torm': 'Xenk, Paladin Unbroken',
-  'zethi, arcane blademaster': 'Chun-Li, Countless Kicks',
+  'mathise, surge channeler': 'Simon, Wild Magic Sorcerer',
+  'evin, waterdeep opportunist': 'Forge, Neverwinter Charlatan',
+  'jurin, leading the charge': 'Holga, Relentless Rager',
+  'casal, lurkwood pathfinder // casal, pathbreaker owlbear': "Doric, Nature's Warden // Doric, Owlbear Avenger",
+  'casal, lurkwood pathfinder': "Doric, Nature's Warden",
+  'bohn, beguiling balladeer': 'Edgin, Larcenous Lutenist',
+
+  // Street Fighter
+  'baldin, century herdmaster': 'E. Honda, Sumo Champion',
   'vikya, scorching stalwart': 'Ryu, World Warrior',
   'aisha of sparks and smoke': 'Ken, Burning Brawler',
-  'immard, the stormcleaver': 'Guile, Sonic Soldier',
   'the howling abomination': 'Blanka, Ferocious Friend',
+  'zethi, arcane blademaster': 'Chun-Li, Countless Kicks',
   'tadeas, juniper ascendant': 'Dhalsim, Pliable Pacifist',
-  'baldin, century herdmaster': 'E. Honda, Sumo Slammer',
-  'cecily, haunted mage': 'Eleven, the Mage',
-  'othelm, sigardian outcast': 'Mike, the Dungeon Master',
-  'hargilde, kindly runecrafter': 'Dustin, Gadget Genius',
-  'bjorna, nightfall alchemist': 'Lucas, the Sharpshooter',
-  'wernog, rider\'s chaplain': 'Will the Wise',
-  'sophina, spearsage deserter': 'Chief Jim Hopper',
-  'elmar, wyrm enforcer': 'Max, the Daredevil',
+  'immard, the stormcleaver': 'Guile, Sonic Soldier',
+  'maarika, brutal gladiator': 'Zangief, the Red Cyclone',
+
+  // Stranger Things
   'arvinox, the mind flail': 'Mind Flayer, the Shadow',
-  'greymond, avacyn\'s stalwart': 'Rick, Steadfast Leader',
-  'malik, grim bauble': 'Negan, the Cold-Blooded',
+  'sophina, spearsage deserter': 'Chief Jim Hopper',
+  'hargilde, kindly runechanter': 'Dustin, Gadget Genius',
+  'cecily, haunted mage': 'Eleven, the Mage',
+  'bjorna, nightfall alchemist': 'Lucas, the Sharpshooter',
+  'elmar, ulvenwald informant': 'Max, the Daredevil',
+  'othelm, sigardian outcast': 'Mike, the Dungeon Master',
+  "wernog, rider's chaplain": 'Will the Wise',
+  'havengul laboratory // havengul mystery': 'Hawkins National Laboratory // The Upside Down',
+  'havengul laboratory': 'Hawkins National Laboratory',
+
+  // The Walking Dead
+  "greymond, avacyn's stalwart": 'Rick, Steadfast Leader',
+  'hansk, slayer zealot': 'Daryl, Hunter of Walkers',
+  'gregor, shrewd magistrate': 'Glenn, the Voice of Calm',
+  'enkira, hostile scavenger': 'Michonne, Ruthless Survivor',
+  'malik, grim manipulator': 'Negan, the Cold-Blooded',
+  "gisa's favorite shovel": 'Lucille',
+
+  // Godzilla
   'zilortha, strength incarnate': 'Godzilla, King of the Monsters',
 };
 
 /**
- * Set codes and collector numbers for specific crossover printings.
- */
-/**
  * Specific Scryfall IDs for crossover printings where Scryfall card.name is the Oracle name.
  */
 const SPECIFIC_SCRYFALL_ID_MAP: Record<string, { actualName: string; oracleName: string }> = {
-  // Rick, Steadfast Leader (SLD #143)
+  // Street Fighter (SLD #428-#435)
+  '55ecf013-130d-4cf3-b47e-54b5fb718878': { actualName: 'E. Honda, Sumo Champion', oracleName: 'Baldin, Century Herdmaster' },
+  'd65a3a8b-ebf8-4e51-8b57-5b14e5cb7abb': { actualName: 'Ryu, World Warrior', oracleName: 'Vikya, Scorching Stalwart' },
+  '684f54a1-caf1-499e-aa71-e081a4dd916d': { actualName: 'Ken, Burning Brawler', oracleName: 'Aisha of Sparks and Smoke' },
+  '26fecfd4-40c1-4ed3-bf58-22c7b98699a9': { actualName: 'Blanka, Ferocious Friend', oracleName: 'The Howling Abomination' },
+  'c22ee4a5-c74b-46eb-b709-808ebc803757': { actualName: 'Chun-Li, Countless Kicks', oracleName: 'Zethi, Arcane Blademaster' },
+  'b0f32937-ca7e-407c-aa23-117b1eae9798': { actualName: 'Dhalsim, Pliable Pacifist', oracleName: 'Tadeas, Juniper Ascendant' },
+  'e2fca7f9-ed46-440f-9ea3-225440fc5be5': { actualName: 'Guile, Sonic Soldier', oracleName: 'Immard, the Stormcleaver' },
+  '9976eb70-0d39-4882-8041-a4d29527c292': { actualName: 'Zangief, the Red Cyclone', oracleName: 'Maarika, Brutal Gladiator' },
+  // The Walking Dead (SLD #143)
   '0a8e78b3-3232-4d48-9d6c-540951a0330e': { actualName: 'Rick, Steadfast Leader', oracleName: "Greymond, Avacyn's Stalwart" },
 };
 
 export const SPECIFIC_PRINTING_MAP: Record<string, { actualName: string; oracleName: string }> = {
+  // Dungeons & Dragons: Honor Among Thieves (SLD #1237-#1242)
   'sld:1237': { actualName: 'Xenk, Paladin Unbroken', oracleName: 'Rashel, Fist of Torm' },
-  'sld:432': { actualName: 'Chun-Li, Countless Kicks', oracleName: 'Zethi, Arcane Blademaster' },
-  'sld:428': { actualName: 'Ryu, World Warrior', oracleName: 'Vikya, Scorching Stalwart' },
-  'sld:429': { actualName: 'Ken, Burning Brawler', oracleName: 'Aisha of Sparks and Smoke' },
-  'sld:431': { actualName: 'Guile, Sonic Soldier', oracleName: 'Immard, the Stormcleaver' },
-  'sld:433': { actualName: 'Blanka, Ferocious Friend', oracleName: 'The Howling Abomination' },
-  'sld:434': { actualName: 'Dhalsim, Pliable Pacifist', oracleName: 'Tadeas, Juniper Ascendant' },
-  'sld:430': { actualName: 'E. Honda, Sumo Slammer', oracleName: 'Baldin, Century Herdmaster' },
-  'sld:340': { actualName: 'Eleven, the Mage', oracleName: 'Cecily, Haunted Mage' },
-  'sld:341': { actualName: 'Mike, the Dungeon Master', oracleName: 'Othelm, Sigardian Outcast' },
-  'sld:342': { actualName: 'Dustin, Gadget Genius', oracleName: 'Hargilde, Kindly Runecrafter' },
-  'sld:343': { actualName: 'Lucas, the Sharpshooter', oracleName: 'Bjorna, Nightfall Alchemist' },
-  'sld:344': { actualName: 'Will the Wise', oracleName: 'Wernog, Rider\'s Chaplain' },
-  'sld:345': { actualName: 'Chief Jim Hopper', oracleName: 'Sophina, Spearsage Deserter' },
-  'sld:346': { actualName: 'Max, the Daredevil', oracleName: 'Elmar, Wyrm Enforcer' },
-  'sld:347': { actualName: 'Mind Flayer, the Shadow', oracleName: 'Arvinox, the Mind Flail' },
-  // The Walking Dead (SLD)
-  'sld:143': { actualName: 'Rick, Steadfast Leader', oracleName: "Greymond, Avacyn's Stalwart" },
-  'sld:144': { actualName: 'Daryl, Hunter of Walkers', oracleName: 'Hans, Wilderness Guide' },
-  'sld:145': { actualName: 'Glenn, the Voice of Calm', oracleName: 'Bjorna, Nightfall Alchemist' },
-  'sld:146': { actualName: 'Michonne, Ruthless Survivor', oracleName: 'Ruthless Survivor' },
-  'sld:147': { actualName: 'Negan, the Cold-Blooded', oracleName: 'Malik, Grim Bauble' },
-  'sld:148': { actualName: 'Lucille', oracleName: "Gisa's Favorite Shovel" },
+  'sld:1238': { actualName: 'Simon, Wild Magic Sorcerer', oracleName: 'Mathise, Surge Channeler' },
+  'sld:1239': { actualName: 'Forge, Neverwinter Charlatan', oracleName: 'Evin, Waterdeep Opportunist' },
+  'sld:1240': { actualName: 'Holga, Relentless Rager', oracleName: 'Jurin, Leading the Charge' },
+  'sld:1241': { actualName: "Doric, Nature's Warden // Doric, Owlbear Avenger", oracleName: 'Casal, Lurkwood Pathfinder // Casal, Pathbreaker Owlbear' },
+  'sld:1242': { actualName: 'Edgin, Larcenous Lutenist', oracleName: 'Bohn, Beguiling Balladeer' },
 
+  // Street Fighter (SLD #428-#435)
+  'sld:428': { actualName: 'E. Honda, Sumo Champion', oracleName: 'Baldin, Century Herdmaster' },
+  'sld:429': { actualName: 'Ryu, World Warrior', oracleName: 'Vikya, Scorching Stalwart' },
+  'sld:430': { actualName: 'Ken, Burning Brawler', oracleName: 'Aisha of Sparks and Smoke' },
+  'sld:431': { actualName: 'Blanka, Ferocious Friend', oracleName: 'The Howling Abomination' },
+  'sld:432': { actualName: 'Chun-Li, Countless Kicks', oracleName: 'Zethi, Arcane Blademaster' },
+  'sld:433': { actualName: 'Dhalsim, Pliable Pacifist', oracleName: 'Tadeas, Juniper Ascendant' },
+  'sld:434': { actualName: 'Guile, Sonic Soldier', oracleName: 'Immard, the Stormcleaver' },
+  'sld:435': { actualName: 'Zangief, the Red Cyclone', oracleName: 'Maarika, Brutal Gladiator' },
+
+  // Stranger Things (SLD #340-#347, #609)
+  'sld:340': { actualName: 'Mind Flayer, the Shadow', oracleName: 'Arvinox, the Mind Flail' },
+  'sld:341': { actualName: 'Chief Jim Hopper', oracleName: 'Sophina, Spearsage Deserter' },
+  'sld:342': { actualName: 'Dustin, Gadget Genius', oracleName: 'Hargilde, Kindly Runechanter' },
+  'sld:343': { actualName: 'Eleven, the Mage', oracleName: 'Cecily, Haunted Mage' },
+  'sld:344': { actualName: 'Lucas, the Sharpshooter', oracleName: 'Bjorna, Nightfall Alchemist' },
+  'sld:345': { actualName: 'Max, the Daredevil', oracleName: 'Elmar, Ulvenwald Informant' },
+  'sld:346': { actualName: 'Mike, the Dungeon Master', oracleName: 'Othelm, Sigardian Outcast' },
+  'sld:347': { actualName: 'Will the Wise', oracleName: "Wernog, Rider's Chaplain" },
+  'sld:609': { actualName: 'Hawkins National Laboratory // The Upside Down', oracleName: 'Havengul Laboratory // Havengul Mystery' },
+
+  // The Walking Dead (SLD #143-#147, #581)
+  'sld:143': { actualName: 'Rick, Steadfast Leader', oracleName: "Greymond, Avacyn's Stalwart" },
+  'sld:144': { actualName: 'Daryl, Hunter of Walkers', oracleName: 'Hansk, Slayer Zealot' },
+  'sld:145': { actualName: 'Glenn, the Voice of Calm', oracleName: 'Gregor, Shrewd Magistrate' },
+  'sld:146': { actualName: 'Michonne, Ruthless Survivor', oracleName: 'Enkira, Hostile Scavenger' },
+  'sld:147': { actualName: 'Negan, the Cold-Blooded', oracleName: 'Malik, Grim Manipulator' },
+  'sld:581': { actualName: 'Lucille', oracleName: "Gisa's Favorite Shovel" },
 };
+
+export interface CrossoverNamePair {
+  unofficialName: string;
+  oracleName: string;
+  setCode?: string;
+  collectorNumber?: string;
+}
+
+const CANONICAL_CROSSOVER_PAIRS: CrossoverNamePair[] = (() => {
+  const seen = new Set<string>();
+  const list: CrossoverNamePair[] = [];
+
+  for (const [key, entry] of Object.entries(SPECIFIC_PRINTING_MAP)) {
+    const [setCode, collectorNumber] = key.split(':');
+    const dedupeKey = `${entry.actualName.toLowerCase()}|${entry.oracleName.toLowerCase()}`;
+    if (!seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
+      list.push({
+        unofficialName: entry.actualName,
+        oracleName: entry.oracleName,
+        setCode,
+        collectorNumber,
+      });
+    }
+  }
+
+  for (const [oracleLower, unofficial] of Object.entries(ORACLE_TO_UNOFFICIAL)) {
+    if (oracleLower.includes('//') || !ORACLE_TO_UNOFFICIAL[oracleLower]) continue;
+    const dedupeKey = `${unofficial.toLowerCase()}|${oracleLower}`;
+    if (!seen.has(dedupeKey) && !list.some((p) => p.unofficialName.toLowerCase() === unofficial.toLowerCase())) {
+      seen.add(dedupeKey);
+      const properOracle = UNOFFICIAL_TO_ORACLE[unofficial.toLowerCase()] || oracleLower;
+      list.push({
+        unofficialName: unofficial,
+        oracleName: properOracle,
+      });
+    }
+  }
+
+  return list;
+})();
+
+const normalizeLooseSearchToken = (val: string): string =>
+  val
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`'"]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export function findMatchingCrossoverPairs(query: string): CrossoverNamePair[] {
+  const clean = query.trim().replace(/^!["']?|["']?$/g, '').trim();
+  const looseQuery = normalizeLooseSearchToken(clean);
+  if (!looseQuery || looseQuery.length < 2) return [];
+
+  const queryWords = looseQuery.split(' ').filter(Boolean);
+  return CANONICAL_CROSSOVER_PAIRS.filter((pair) => {
+    const uLoose = normalizeLooseSearchToken(pair.unofficialName);
+    const oLoose = normalizeLooseSearchToken(pair.oracleName);
+    const uFrontLoose = normalizeLooseSearchToken(pair.unofficialName.split('//')[0]);
+    const oFrontLoose = normalizeLooseSearchToken(pair.oracleName.split('//')[0]);
+
+    if (
+      uLoose.includes(looseQuery) ||
+      oLoose.includes(looseQuery) ||
+      uFrontLoose.includes(looseQuery) ||
+      oFrontLoose.includes(looseQuery)
+    ) {
+      return true;
+    }
+
+    if (queryWords.length >= 2) {
+      return (
+        queryWords.every((w) => uLoose.includes(w)) ||
+        queryWords.every((w) => oLoose.includes(w))
+      );
+    }
+    return false;
+  });
+}
+
+export function getCrossoverCounterpartInfo(cardName?: string): {
+  isUnofficial: boolean;
+  isOracle: boolean;
+  unofficialName?: string;
+  oracleName?: string;
+  counterpartName?: string;
+  setCode?: string;
+  collectorNumber?: string;
+} | null {
+  if (!cardName || typeof cardName !== 'string') return null;
+  const clean = cardName.trim().replace(/^!["']?|["']?$/g, '').trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  const frontLower = lower.split(/\s*\/\/\s*/)[0].trim();
+
+  const specByUnofficial = Object.entries(SPECIFIC_PRINTING_MAP).find(([, v]) => {
+    const aLower = v.actualName.toLowerCase();
+    return aLower === lower || aLower.split(/\s*\/\/\s*/)[0].trim() === frontLower;
+  });
+  if (specByUnofficial) {
+    const [setCode, collectorNumber] = specByUnofficial[0].split(':');
+    return {
+      isUnofficial: true,
+      isOracle: false,
+      unofficialName: specByUnofficial[1].actualName,
+      oracleName: specByUnofficial[1].oracleName,
+      counterpartName: specByUnofficial[1].oracleName,
+      setCode,
+      collectorNumber,
+    };
+  }
+
+  const mappedOracle = UNOFFICIAL_TO_ORACLE[lower] || UNOFFICIAL_TO_ORACLE[frontLower];
+  if (mappedOracle) {
+    return {
+      isUnofficial: true,
+      isOracle: false,
+      unofficialName: clean,
+      oracleName: mappedOracle,
+      counterpartName: mappedOracle,
+    };
+  }
+
+  const specByOracle = Object.entries(SPECIFIC_PRINTING_MAP).find(([, v]) => {
+    const oLower = v.oracleName.toLowerCase();
+    return oLower === lower || oLower.split(/\s*\/\/\s*/)[0].trim() === frontLower;
+  });
+  if (specByOracle) {
+    const [setCode, collectorNumber] = specByOracle[0].split(':');
+    return {
+      isUnofficial: false,
+      isOracle: true,
+      unofficialName: specByOracle[1].actualName,
+      oracleName: specByOracle[1].oracleName,
+      counterpartName: specByOracle[1].actualName,
+      setCode,
+      collectorNumber,
+    };
+  }
+
+  const mappedUnofficial = ORACLE_TO_UNOFFICIAL[lower] || ORACLE_TO_UNOFFICIAL[frontLower];
+  if (mappedUnofficial) {
+    return {
+      isUnofficial: false,
+      isOracle: true,
+      unofficialName: mappedUnofficial,
+      oracleName: clean,
+      counterpartName: mappedUnofficial,
+    };
+  }
+
+  return null;
+}
+
+export function getAutocompleteSubtitleHint(name: string): string | undefined {
+  const info = getCrossoverCounterpartInfo(name);
+  if (!info || !info.counterpartName) return undefined;
+  return info.isUnofficial ? `as ${info.counterpartName}` : `In-Universe · aka ${info.counterpartName}`;
+}
 
 /**
  * Inspects any card object and extracts its actual printed name, official oracle name,
@@ -546,7 +752,7 @@ export function getCardNames(card: any): CardNames {
     };
   }
 
-  // Check specific set + collector number match (e.g. SLD #1237)
+  // Check specific set + collector number match (e.g. SLD #428 -> E. Honda, Sumo Champion)
   if (setCode && collectorNum) {
     const printKey = `${setCode}:${collectorNum.toLowerCase()}`;
     const specific = SPECIFIC_PRINTING_MAP[printKey];
@@ -563,6 +769,9 @@ export function getCardNames(card: any): CardNames {
   }
 
   // Check explicit printed_name or flavor_name from card data (e.g. Scryfall or backend)
+  const face0Alt = (card.card_faces?.[0]?.printed_name || card.card_faces?.[0]?.flavor_name || '').trim();
+  const face1Alt = (card.card_faces?.[1]?.printed_name || card.card_faces?.[1]?.flavor_name || '').trim();
+  const combinedFaceAlt = face0Alt && face1Alt ? `${face0Alt} // ${face1Alt}` : face0Alt;
   const explicitAlt = (
     card.printed_name ||
     card.printedName ||
@@ -570,8 +779,7 @@ export function getCardNames(card: any): CardNames {
     card.flavor_name ||
     card.flavorName ||
     card.FlavorName ||
-    card.card_faces?.[0]?.printed_name ||
-    card.card_faces?.[0]?.flavor_name ||
+    combinedFaceAlt ||
     ''
   ).trim();
 
@@ -587,6 +795,7 @@ export function getCardNames(card: any): CardNames {
   }
 
   const rawLower = rawName.toLowerCase();
+  const rawFrontLower = rawLower.split(/\s*\/\/\s*/)[0].trim();
 
   // Check canonical alias / reversible card
   const canonical = getCanonicalCardName(rawName);
@@ -599,9 +808,9 @@ export function getCardNames(card: any): CardNames {
     };
   }
 
-  // Check if rawName is a known unofficial/crossover name (e.g. "Xenk, Paladin Unbroken")
-  if (UNOFFICIAL_TO_ORACLE[rawLower]) {
-    const oracleName = UNOFFICIAL_TO_ORACLE[rawLower];
+  // Check if rawName is a known unofficial/crossover name (e.g. "E. Honda, Sumo Champion")
+  if (UNOFFICIAL_TO_ORACLE[rawLower] || UNOFFICIAL_TO_ORACLE[rawFrontLower]) {
+    const oracleName = UNOFFICIAL_TO_ORACLE[rawLower] || UNOFFICIAL_TO_ORACLE[rawFrontLower];
     return {
       actualName: rawName,
       displayName: rawName,
@@ -613,9 +822,9 @@ export function getCardNames(card: any): CardNames {
   }
 
   // Check if rawName is a known Oracle name with a crossover counterpart in SLD or special promo
-  if (ORACLE_TO_UNOFFICIAL[rawLower]) {
-    const unofficial = ORACLE_TO_UNOFFICIAL[rawLower];
-    // If the set is Secret Lair or promo, the actual card is the unofficial version
+  if (ORACLE_TO_UNOFFICIAL[rawLower] || ORACLE_TO_UNOFFICIAL[rawFrontLower]) {
+    const unofficial = ORACLE_TO_UNOFFICIAL[rawLower] || ORACLE_TO_UNOFFICIAL[rawFrontLower];
+    // If the set is Secret Lair or IKO Godzilla promo, the actual card is the unofficial version
     if (setCode === 'sld' || setCode === 'iko') {
       return {
         actualName: unofficial,

@@ -26,6 +26,7 @@ import { scrollToTop } from './utils/scrollUtils';
 import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
+import { getCardNames } from './utils/cardNameUtils';
 
 const DeckBuilder = lazy(() => import('./components/DeckBuilder').then((m) => ({ default: m.DeckBuilder })));
 const CollectionManager = lazy(() => import('./components/CollectionManager').then((m) => ({ default: m.CollectionManager })));
@@ -693,12 +694,12 @@ export default function App() {
       // Check singleton rule for commander decks across ALL boards (Main, Side, Maybe, Commander)
       const isUnlimited = canHaveAnyNumberOfCopies(card);
       if (!isUnlimited) {
-        const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
+        const cleanName = (getCardNames(card).oracleName || card.name).split(' // ')[0].trim().toLowerCase();
         const alreadyInDeck = latestActiveDeck.cards.some(
-          (c) => c.name.split(' // ')[0].trim().toLowerCase() === cleanName
+          (c) => (getCardNames(c).oracleName || c.name).split(' // ')[0].trim().toLowerCase() === cleanName
         );
         if (alreadyInDeck) {
-          showToast(`"${card.name}" is already in your Commander deck (1 copy limit across Main, Side, and Maybeboard).`, 'info');
+          showToast(`"${getCardNames(card).actualName || card.name}" is already in your Commander deck (1 copy limit across Main, Side, and Maybeboard).`, 'info');
           return;
         }
         if (quantity > 1) {

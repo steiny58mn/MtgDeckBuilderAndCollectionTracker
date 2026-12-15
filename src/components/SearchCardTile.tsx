@@ -22,6 +22,7 @@ import {
 import { ManaCostBadge } from './ManaCostBadge';
 import { CommanderDeckCount, CardSynergyPercentage } from './EdhrecStats';
 import { CardFlipOverlayButton } from './CardFlipOverlayButton';
+import { getCardNames } from '../utils/cardNameUtils';
 
 export interface SearchCardTileProps {
   card: ScryfallCard;
@@ -109,10 +110,15 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
   const isAtLimit = deckLimit < 999 && deckCopies >= deckLimit;
   const binderTotal = binderNormal + binderFoil;
 
+  const names = getCardNames(card);
+  const oracleStatsName = names.oracleName || card.name;
+  const faceParts = names.actualName.includes(' // ') ? names.actualName.split(' // ') : null;
   const displayName =
-    isFlipped && card.card_faces && card.card_faces[1]?.name
-      ? card.card_faces[1].name
-      : card.name;
+    isFlipped && faceParts && faceParts[1]
+      ? faceParts[1].trim()
+      : isFlipped && card.card_faces && card.card_faces[1]?.name && !names.hasAlternateName
+        ? card.card_faces[1].name
+        : names.actualName;
   const displayTypeLine =
     isFlipped && card.card_faces && card.card_faces[1]?.type_line
       ? card.card_faces[1].type_line
@@ -132,7 +138,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
           onSelectCard(card);
         }}
         {...getCardChordProps({
-          name: card.name,
+          name: names.actualName,
           imageUrl: getCardImageUrl(card, 'large'),
           backImageUrl: backImgUrl,
           scryfallId: card.id,
@@ -146,12 +152,12 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
         {/* Edhrec Stats */}
         {isCommanderDeck && !hasCommander && /Legendary/i.test(card.type_line) && (
           <div className="absolute top-1.5 right-1.5 z-10">
-            <CommanderDeckCount commanderName={card.name} />
+            <CommanderDeckCount commanderName={oracleStatsName} />
           </div>
         )}
         {isCommanderDeck && commanderName && (
           <div className="absolute top-1.5 right-1.5 z-10">
-            <CardSynergyPercentage commanderName={commanderName} cardName={card.name} />
+            <CardSynergyPercentage commanderName={commanderName} cardName={oracleStatsName} />
           </div>
         )}
 
@@ -174,7 +180,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
           <CardFlipOverlayButton
             isFlipped={isFlipped}
             onToggle={() => setIsFlipped((prev) => !prev)}
-            cardName={card.name}
+            cardName={names.actualName}
           />
         )}
 
@@ -236,7 +242,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
 
       {/* Card Info & Quick Actions */}
       <div className="p-2.5 flex flex-col gap-1.5">
-        <div className="flex items-start justify-between gap-1">
+        <div className="flex flex-col gap-0.5 min-w-0">
           <h4
             onClick={() => {
               onCardHoverLeave();
@@ -246,10 +252,18 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
             onMouseMove={(e) => onCardHoverMove(card, e.clientX, e.clientY)}
             onMouseLeave={onCardHoverLeave}
             className="text-xs font-semibold text-slate-200 line-clamp-1 hover:text-fuchsia-400 cursor-pointer"
-            title={displayName}
+            title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : displayName}
           >
             {displayName}
           </h4>
+          {names.hasAlternateName && names.subtitle && !isFlipped && (
+            <div
+              className="text-[10px] text-slate-400 italic truncate"
+              title={`Official Oracle name: ${names.oracleName}`}
+            >
+              {names.subtitle}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between text-[11px] text-slate-400">

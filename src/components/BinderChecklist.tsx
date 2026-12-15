@@ -27,6 +27,7 @@ import { toHighResImageUrl } from '../services/api';
 import { useImageHoverPreview, ImageHoverPopup } from './ImageHoverPopup';
 import { printChecklist, ChecklistPrintItem, ChecklistPrintDeckUsage, abbreviateDeckName } from '../utils/checklistPrint';
 import { ChecklistPrintButtonGroup, getSavedPrintColumns, CHECKLIST_COLS_SYNC_EVENT } from './ChecklistPrintButtonGroup';
+import { getCardNames, normalizeCardQuotes } from '../utils/cardNameUtils';
 
 export interface BinderChecklistProps {
   cards: CollectionCard[];
@@ -76,6 +77,9 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
   onSelectCard,
   activeDeckName,
 }) => {
+  const names = getCardNames(card);
+  const displayCardName = names.actualName || card.name;
+
   const handleCheck = useCallback(() => {
     onToggleCheck(card.id);
   }, [onToggleCheck, card.id]);
@@ -84,9 +88,9 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
     onImageMouseEnter(e, {
       imageUrl: toHighResImageUrl(card.imageUrl, card.scryfallId),
       fallbackUrl: card.imageUrl,
-      name: card.name,
+      name: displayCardName,
     });
-  }, [onImageMouseEnter, card.imageUrl, card.scryfallId, card.name]);
+  }, [onImageMouseEnter, card.imageUrl, card.scryfallId, displayCardName]);
 
   const handleDecreaseQty = useCallback(() => {
     if (onUpdateCollectionCard && card.quantity > 1) {
@@ -151,9 +155,9 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
                 onMouseEnter={handleMouseEnter}
                 onMouseMove={onImageMouseMove}
                 onMouseLeave={onImageMouseLeave}
-                title="Click to view card details & printings"
+                title={names.hasAlternateName ? `${displayCardName} (Oracle: ${names.oracleName}) — Click to view card details & printings` : 'Click to view card details & printings'}
               >
-                {card.name}
+                {displayCardName}
               </span>
 
               <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/80 font-mono text-[10px] font-bold text-slate-200">
@@ -169,6 +173,12 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
                 </span>
               )}
             </div>
+
+            {names.hasAlternateName && names.subtitle && (
+              <div className="text-[10px] text-slate-400 italic truncate" title={`Official Oracle name: ${names.oracleName}`}>
+                {names.subtitle}
+              </div>
+            )}
 
             <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400">
               {versionText && (
@@ -247,7 +257,7 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
               type="button"
               onClick={handleAddDeck}
               className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer shadow-xs"
-              title={`Add 1 copy of "${card.name}" to deck "${activeDeckName}"`}
+              title={`Add 1 copy of "${displayCardName}" to deck "${activeDeckName}"`}
             >
               <Layers className="w-3.5 h-3.5" />
             </button>
@@ -297,9 +307,9 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
               onMouseEnter={handleMouseEnter}
               onMouseMove={onImageMouseMove}
               onMouseLeave={onImageMouseLeave}
-              title={`${card.name} (Click to inspect, hover for preview)`}
+              title={names.hasAlternateName ? `${displayCardName} (Oracle: ${names.oracleName}) — Click to inspect, hover for preview` : `${displayCardName} (Click to inspect, hover for preview)`}
             >
-              {card.name}
+              {displayCardName}
             </span>
 
             <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700/80 font-mono text-[10px] font-bold text-slate-200 shrink-0">
@@ -315,6 +325,12 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
               </span>
             )}
           </div>
+
+          {names.hasAlternateName && names.subtitle && (
+            <div className="text-[10px] text-slate-400 italic truncate" title={`Official Oracle name: ${names.oracleName}`}>
+              {names.subtitle}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-slate-400 flex-wrap">
             {versionText && (
@@ -343,12 +359,12 @@ const ChecklistCardRow: React.FC<ChecklistCardRowProps> = React.memo(({
                   title={`In ${cross.decks.length} deck${cross.decks.length === 1 ? '' : 's'} (${cross.totalUsed}x used): ${cross.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ')}`}
                 >
                   <Boxes className="w-2.5 h-2.5 text-violet-400 shrink-0" />
-                  <span className="truncate">In ${cross.decks.length}d (${cross.totalUsed}x)</span>
+                  <span className="truncate">In {cross.decks.length}d ({cross.totalUsed}x)</span>
                 </span>
                 {isOvercommitted && (
                   <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-950/90 border border-amber-500/70 text-amber-300 text-[9px] font-bold" title="Deficit: More used in decks than in binder">
                     <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                    <span>-${cross.totalUsed - card.quantity}</span>
+                    <span>-{cross.totalUsed - card.quantity}</span>
                   </span>
                 )}
               </div>
@@ -522,16 +538,23 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
     } catch {}
   }, [storageKey]);
 
+  const getOracleLookupKey = useCallback((c: any) => {
+    const oracleOrName = getCardNames(c).oracleName || c?.name || '';
+    return normalizeCardQuotes(oracleOrName.split(' // ')[0].replace(/\s*[([].*?[)\]]/g, ''))
+      .trim()
+      .toLowerCase();
+  }, []);
+
   // Set of card names in active deck for "this-deck" filtering
   const activeDeckCardNames = useMemo(() => {
     if (!activeDeck?.cards) return new Set<string>();
     const names = new Set<string>();
     activeDeck.cards.forEach((c) => {
-      const clean = (c.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+      const clean = getOracleLookupKey(c);
       if (clean) names.add(clean);
     });
     return names;
-  }, [activeDeck]);
+  }, [activeDeck, getOracleLookupKey]);
 
   // Filter cards by current binder selection
   const binderCards = useMemo(() => {
@@ -552,16 +575,18 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
   const displayedCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = binderCards.filter((c) => {
+      const cardNames = getCardNames(c);
       // 1. Search Query
       if (q) {
-        const nameMatch = (c.name || '').toLowerCase().includes(q);
+        const searchableNames = `${cardNames.actualName} ${cardNames.oracleName} ${cardNames.unofficialName || ''} ${c.name || ''}`.toLowerCase();
+        const nameMatch = searchableNames.includes(q);
         const setMatch = (c.set || '').toLowerCase().includes(q) || (c.setName || '').toLowerCase().includes(q);
         const typeMatch = (c.type_line || c.typeLine || '').toLowerCase().includes(q);
         if (!nameMatch && !setMatch && !typeMatch) return false;
       }
 
       const isChecked = checkedIds.has(c.id);
-      const cleanName = (c.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+      const cleanName = getOracleLookupKey(c);
       const cross = crossDeckUsageMap.get(cleanName);
       const isInDeck = Boolean(cross && cross.totalUsed > 0);
 
@@ -577,16 +602,18 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
     // Sort in checklist mode: Supports Color (WUBRG • Multi • Artifacts • Lands), Alphabetical, Price, Set
     return [...filtered].sort((a, b) => {
+      const nameA = getCardNames(a).actualName || a.name || '';
+      const nameB = getCardNames(b).actualName || b.name || '';
       if (sortBy === 'color') {
         return compareCardsByColor(a, b);
       }
       if (sortBy === 'name') {
-        const diff = (a.name || '').localeCompare(b.name || '');
+        const diff = nameA.localeCompare(nameB);
         if (diff !== 0) return diff;
         return (a.collectorNumber || '').localeCompare(b.collectorNumber || '', undefined, { numeric: true });
       }
       if (sortBy === 'name-desc') {
-        const diff = (b.name || '').localeCompare(a.name || '');
+        const diff = nameB.localeCompare(nameA);
         if (diff !== 0) return diff;
         return (a.collectorNumber || '').localeCompare(b.collectorNumber || '', undefined, { numeric: true });
       }
@@ -594,7 +621,7 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
         const priceA = Number(a.currentPriceUsd || a.medianPriceUsd || 0);
         const priceB = Number(b.currentPriceUsd || b.medianPriceUsd || 0);
         if (priceB !== priceA) return priceB - priceA;
-        return (a.name || '').localeCompare(b.name || '');
+        return nameA.localeCompare(nameB);
       }
       if (sortBy === 'set') {
         const setA = (a.set || '').toLowerCase();
@@ -602,9 +629,9 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
         if (setA !== setB) return setA.localeCompare(setB);
         return (a.collectorNumber || '').localeCompare(b.collectorNumber || '', undefined, { numeric: true });
       }
-      return (a.name || '').localeCompare(b.name || '');
+      return nameA.localeCompare(nameB);
     });
-  }, [binderCards, searchQuery, filterMode, sortBy, checkedIds, crossDeckUsageMap, activeDeckCardNames]);
+  }, [binderCards, searchQuery, filterMode, sortBy, checkedIds, crossDeckUsageMap, activeDeckCardNames, getOracleLookupKey]);
 
   // Visible cards slice for instant rendering
   const visibleCards = useMemo(() => {
@@ -642,19 +669,19 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
   const cardsInDecksCount = useMemo(() => {
     return binderCards.filter((c) => {
-      const cleanName = (c.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+      const cleanName = getOracleLookupKey(c);
       const cross = crossDeckUsageMap.get(cleanName);
       return Boolean(cross && cross.totalUsed > 0);
     }).length;
-  }, [binderCards, crossDeckUsageMap]);
+  }, [binderCards, crossDeckUsageMap, getOracleLookupKey]);
 
   const thisDeckCardsCount = useMemo(() => {
     if (!activeDeckCardNames.size) return 0;
     return binderCards.filter((c) => {
-      const cleanName = (c.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+      const cleanName = getOracleLookupKey(c);
       return activeDeckCardNames.has(cleanName);
     }).length;
-  }, [binderCards, activeDeckCardNames]);
+  }, [binderCards, activeDeckCardNames, getOracleLookupKey]);
 
   // Hover image preview
   const {
@@ -670,8 +697,10 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
     const lines = displayedCards.map((c) => {
       const isChecked = checkedIds.has(c.id);
       const checkMark = isChecked ? '[X]' : '[ ]';
-      const cleanName = (c.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+      const cleanName = getOracleLookupKey(c);
       const cross = crossDeckUsageMap.get(cleanName);
+      const names = getCardNames(c);
+      const displayName = names.actualName || c.name;
       
       let deckInfo = '';
       if (cross && cross.decks.length > 0) {
@@ -680,7 +709,8 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
       }
 
       const foilStr = c.isFoil ? ' *Foil*' : '';
-      return `${checkMark} ${c.quantity}x ${c.name} (${c.set.toUpperCase()} #${c.collectorNumber})${foilStr}${deckInfo}`;
+      const altStr = names.hasAlternateName && names.subtitle ? ` [${names.subtitle}]` : '';
+      return `${checkMark} ${c.quantity}x ${displayName}${altStr} (${(c.set || '').toUpperCase()} #${c.collectorNumber || ''})${foilStr}${deckInfo}`;
     });
 
     const activeBinderName = selectedBinderId === 'all' 
@@ -711,8 +741,9 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
     const items: ChecklistPrintItem[] = displayedCards.map((c) => {
       const isChecked = checkedIds.has(c.id);
-      const cleanName = (c.name || '').split(' // ')[0].replace(/\s*[(\[].*?[\)\]]/g, '').trim().toLowerCase();
+      const cleanName = getOracleLookupKey(c);
       const cross = crossDeckUsageMap.get(cleanName);
+      const names = getCardNames(c);
 
       const totalOwned = c.quantity || 1;
       const totalInDecks = cross ? cross.totalUsed : 0;
@@ -729,7 +760,7 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
       return {
         id: c.id,
-        name: c.name,
+        name: names.actualName || c.name,
         quantity: totalOwned,
         totalOwned: totalOwned,
         totalInDecks: totalInDecks,
@@ -1074,7 +1105,7 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
             }>
               {visibleCards.map((card) => {
                 const isChecked = checkedIds.has(card.id);
-                const cleanName = (card.name || '').split(' // ')[0].replace(/\s*[([].*?[)\]]/g, '').trim().toLowerCase();
+                const cleanName = getOracleLookupKey(card);
                 const cross = crossDeckUsageMap.get(cleanName);
                 const isInDeck = Boolean(cross && cross.totalUsed > 0);
                 const isOvercommitted = Boolean(cross && cross.totalUsed > card.quantity);

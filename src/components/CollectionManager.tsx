@@ -1873,53 +1873,53 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           ) : (
             /* Compact List View - No images for maximum density, with full hover popups */
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-              <div className="p-2.5 bg-slate-950/80 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 px-4">
+              <div className="py-2.5 px-4 bg-slate-950/80 border-b border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
-                  <List className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>List View — high-density layout. Hover over any card row to pop up its artwork.</span>
+                  <List className="w-4 h-4 text-emerald-400" />
+                  <span>List View — Hover over any card row to pop up its artwork.</span>
                 </span>
-                <span className="font-mono text-emerald-400 font-bold">{displayedCards.length} cards</span>
+                <span className="font-mono text-emerald-400 font-bold text-sm">{displayedCards.length} cards</span>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 font-semibold uppercase text-[10px]">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 font-semibold uppercase tracking-wide text-xs">
                     <tr>
-                      <th className="py-2.5 pl-4 pr-2 w-24">Qty</th>
+                      <th className="py-3 pl-4 pr-2 w-28">Qty</th>
                       <th 
-                        className="py-2.5 px-3 cursor-pointer select-none hover:text-slate-200 transition-colors"
+                        className="py-3 px-3 cursor-pointer select-none hover:text-slate-200 transition-colors"
                         onClick={() => updateSortBy(sortBy === 'name' ? 'name-desc' : 'name')}
                         title="Click to sort by Card Name"
                       >
                         <div className="inline-flex items-center gap-1">
                           <span>Card Name</span>
-                          {sortBy === 'name' && <ArrowDown className="w-3 h-3 text-emerald-400" />}
-                          {sortBy === 'name-desc' && <ArrowUp className="w-3 h-3 text-emerald-400" />}
+                          {sortBy === 'name' && <ArrowDown className="w-3.5 h-3.5 text-emerald-400" />}
+                          {sortBy === 'name-desc' && <ArrowUp className="w-3.5 h-3.5 text-emerald-400" />}
                         </div>
                       </th>
-                      <th className="py-2.5 px-3">Set</th>
-                      <th className="py-2.5 px-3">Decks</th>
+                      <th className="py-3 px-3">Set</th>
+                      <th className="py-3 px-3">Decks</th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer select-none hover:text-emerald-300 transition-colors"
+                        className="py-3 px-3 text-right cursor-pointer select-none hover:text-emerald-300 transition-colors"
                         onClick={() => updateSortBy(sortBy === 'price-desc' ? 'price-asc' : 'price-desc')}
                         title="Click to sort by Market Price (toggles High to Low / Low to High)"
                       >
                         <div className="inline-flex items-center gap-1 justify-end">
                           <span>Market Price</span>
-                          {sortBy === 'price-desc' && <ArrowDown className="w-3 h-3 text-emerald-400" />}
-                          {sortBy === 'price-asc' && <ArrowUp className="w-3 h-3 text-emerald-400" />}
+                          {sortBy === 'price-desc' && <ArrowDown className="w-3.5 h-3.5 text-emerald-400" />}
+                          {sortBy === 'price-asc' && <ArrowUp className="w-3.5 h-3.5 text-emerald-400" />}
                         </div>
                       </th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer select-none hover:text-emerald-300 transition-colors"
+                        className="py-3 px-3 text-right cursor-pointer select-none hover:text-emerald-300 transition-colors"
                         onClick={() => updateSortBy(sortBy === 'value' ? 'price-desc' : 'value')}
                         title="Click to sort by Total Value"
                       >
                         <div className="inline-flex items-center gap-1 justify-end">
                           <span>Total Value</span>
-                          {sortBy === 'value' && <ArrowDown className="w-3 h-3 text-emerald-400" />}
+                          {sortBy === 'value' && <ArrowDown className="w-3.5 h-3.5 text-emerald-400" />}
                         </div>
                       </th>
-                      <th className="py-2.5 px-4 text-center">Actions</th>
+                      <th className="py-3 px-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
@@ -1980,7 +1980,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           }}
                         >
                           {/* 1. Qty (First Column) */}
-                          <td className="py-2 pl-4 pr-2 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <td className="py-2.5 pl-4 pr-2 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
@@ -1991,39 +1991,39 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                     onDeleteCollectionCard(card.id);
                                   }
                                 }}
-                                className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:text-slate-100 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                className="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-100 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
                                 title="Decrease quantity"
                                 aria-label={`Decrease quantity of ${card.name}`}
                               >
-                                <Minus className="w-2.5 h-2.5" />
+                                <Minus className="w-3 h-3" />
                               </button>
-                              <span className="min-w-[1.5rem] text-center font-bold text-slate-100 font-mono text-xs tabular-nums">
+                              <span className="min-w-[1.75rem] text-center font-bold text-slate-100 font-mono text-sm tabular-nums">
                                 {card.quantity}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => onUpdateCollectionCard({ ...card, quantity: card.quantity + 1 })}
-                                className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:text-emerald-300 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                className="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-300 hover:bg-slate-700/80 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
                                 title="Increase quantity"
                                 aria-label={`Increase quantity of ${card.name}`}
                               >
-                                <Plus className="w-2.5 h-2.5" />
+                                <Plus className="w-3 h-3" />
                               </button>
                             </div>
                           </td>
 
                           {/* 2. Card Name + Inline Foil Icon */}
-                          <td className="py-2 px-3">
+                          <td className="py-2.5 px-3">
                             {(() => {
                               const names = getCardNames(card);
                               return (
                                 <div className="flex flex-col min-w-0">
                                   <div className="inline-flex items-center gap-1.5 max-w-full">
                                     <span
-                                      className={`font-bold transition-colors truncate ${
+                                      className={`font-bold text-sm transition-colors truncate ${
                                         card.isFoil
                                           ? 'text-fuchsia-200 group-hover/row:text-amber-200'
-                                          : 'text-slate-200 group-hover/row:text-emerald-400'
+                                          : 'text-slate-100 group-hover/row:text-emerald-400'
                                       }`}
                                       title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : names.actualName}
                                     >
@@ -2045,7 +2045,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                             : 'hover:bg-fuchsia-900 hover:border-amber-400 cursor-pointer active:scale-90'
                                         }`}
                                       >
-                                        <Sparkles className="w-3 h-3 text-amber-300" />
+                                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                                       </button>
                                     ) : canFoil ? (
                                       <button
@@ -2058,7 +2058,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                         aria-label={`Convert ${names.actualName} to foil`}
                                         className="inline-flex items-center justify-center p-0.5 rounded text-slate-600 hover:text-amber-300 hover:bg-slate-800 opacity-0 group-hover/row:opacity-100 focus:opacity-100 shrink-0 transition-all cursor-pointer active:scale-90"
                                       >
-                                        <Sparkles className="w-3 h-3" />
+                                        <Sparkles className="w-3.5 h-3.5" />
                                       </button>
                                     ) : null}
                                     {(() => {
@@ -2068,7 +2068,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                         ? rawType.split('—')[0].trim()
                                         : (frontT ? (frontT.charAt(0).toUpperCase() + frontT.slice(1)).split('—')[0].trim() : '');
                                       return displayType ? (
-                                        <span className="text-[11px] text-slate-500 hidden md:inline truncate">
+                                        <span className="text-xs text-slate-400 hidden md:inline truncate">
                                           · {displayType}
                                         </span>
                                       ) : null;
@@ -2076,7 +2076,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                   </div>
                                   {names.hasAlternateName && names.subtitle && (
                                     <span
-                                      className="text-[10px] text-slate-400 italic truncate"
+                                      className="text-xs text-slate-400 italic truncate"
                                       title={`Official Oracle name: ${names.oracleName}`}
                                     >
                                       {names.subtitle}
@@ -2088,21 +2088,21 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           </td>
 
                           {/* 3. Set with Official Set Icon */}
-                          <td className="py-2 px-3">
-                            <div className="flex items-center gap-2 min-w-0">
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
                               <SetIcon
                                 setCode={setCode}
                                 setName={setDisplayName}
                                 rarity={card.rarity}
-                                className="w-4 h-4 sm:w-[18px] sm:h-[18px]"
+                                className="w-5 h-5"
                               />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-slate-200 font-medium truncate max-w-[160px]" title={setDisplayName || setCode}>
+                                  <span className="text-sm text-slate-200 font-medium truncate max-w-[190px]" title={setDisplayName || setCode}>
                                     {setDisplayName || setCode}
                                   </span>
                                 </div>
-                                <span className="font-mono uppercase text-slate-500 block text-[10px]">
+                                <span className="font-mono uppercase text-slate-400 block text-xs">
                                   {setCode}{collNum ? ` #${collNum}` : ''}
                                 </span>
                               </div>
@@ -2111,7 +2111,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
                           {/* 4. Decks (shown once on the first printing row for each card name) */}
                           <td
-                            className="py-2 px-3 max-w-[240px]"
+                            className="py-2.5 px-3 max-w-[270px]"
                             data-no-card-preview={hasDeckUsage ? 'true' : undefined}
                             onMouseEnter={(e) => {
                               if (!hasDeckUsage || !deckUsage) return;
@@ -2151,12 +2151,12 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                 const visibleDecks = deckUsage.decks.slice(0, 3);
                                 const remainingCount = deckUsage.decks.length - visibleDecks.length;
                                 return (
-                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug">
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm leading-snug">
                                     {visibleDecks.map((d, idx) => (
                                       <span key={d.deckId} className="inline-flex items-center text-violet-300 font-medium">
-                                        <span className="truncate max-w-[160px]">{d.deckName}</span>
+                                        <span className="truncate max-w-[175px]">{d.deckName}</span>
                                         {d.quantity > 1 && (
-                                          <span className="ml-0.5 text-[10px] font-mono text-violet-400/80">
+                                          <span className="ml-0.5 text-xs font-mono text-violet-400/80">
                                             ({d.quantity}×)
                                           </span>
                                         )}
@@ -2166,7 +2166,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                       </span>
                                     ))}
                                     {remainingCount > 0 && (
-                                      <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                                      <span className="text-xs font-mono text-slate-400 whitespace-nowrap">
                                         +{remainingCount} more
                                       </span>
                                     )}
@@ -2181,14 +2181,14 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           </td>
 
                           {/* 5. Market Price */}
-                          <td className="py-2 px-3 text-right font-mono text-xs tabular-nums">
+                          <td className="py-2.5 px-3 text-right font-mono text-sm tabular-nums">
                             <div className="flex items-center justify-end gap-1.5">
                               <span className="font-medium text-slate-200">
                                 ${(Number(unitPrice) || 0).toFixed(2)}
                               </span>
                               {priceInfo.isMedian && (
                                 <span 
-                                  className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase tracking-wider"
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase tracking-wider"
                                   title="Median market price across printings used because direct market price is not published"
                                 >
                                   median
@@ -2197,31 +2197,31 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                             </div>
                           </td>
 
-                          {/* 5. Total Value */}
-                          <td className="py-2 px-3 text-right font-bold text-emerald-400 font-mono text-xs tabular-nums">
+                          {/* 6. Total Value */}
+                          <td className="py-2.5 px-3 text-right font-bold text-emerald-400 font-mono text-sm tabular-nums">
                             ${(Number(lineTotal) || 0).toFixed(2)}
                           </td>
 
-                          {/* 6. Actions */}
-                          <td className="py-2 px-4 text-center" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-center gap-1">
+                          {/* 7. Actions */}
+                          <td className="py-2.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-center gap-1.5">
                               {activeDeck && (
                                 <button
                                   type="button"
                                   onClick={() => onAddCardToDeck(card)}
-                                  className="p-1 rounded text-slate-400 hover:text-emerald-400 cursor-pointer transition-colors"
+                                  className="p-1.5 rounded text-slate-400 hover:text-emerald-400 cursor-pointer transition-colors"
                                   title={`Add to Deck "${activeDeck.name}"`}
                                 >
-                                  <Layers className="w-3.5 h-3.5" />
+                                  <Layers className="w-4 h-4" />
                                 </button>
                               )}
                               <button
                                 type="button"
                                 onClick={() => onDeleteCollectionCard(card.id)}
-                                className="p-1 rounded text-slate-500 hover:text-rose-400 cursor-pointer transition-colors"
+                                className="p-1.5 rounded text-slate-500 hover:text-rose-400 cursor-pointer transition-colors"
                                 title="Remove from binder"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
                           </td>
@@ -2334,8 +2334,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       />
       <ImageHoverPopup preview={hoverPreview} />
       {hoveredDeckList && (() => {
-        const popWidth = 260;
-        const estimatedHeight = Math.min(320, 48 + hoveredDeckList.decks.length * 24);
+        const popWidth = 280;
+        const estimatedHeight = Math.min(340, 52 + hoveredDeckList.decks.length * 26);
         const padding = 14;
         const winWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
         const winHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -2352,23 +2352,23 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
         return (
           <div
-            className="pointer-events-none fixed z-[9999] w-[260px] rounded-xl border border-slate-700/90 bg-slate-950/95 backdrop-blur-md shadow-2xl p-3 space-y-2"
+            className="pointer-events-none fixed z-[9999] w-[280px] rounded-xl border border-slate-700/90 bg-slate-950/95 backdrop-blur-md shadow-2xl p-3.5 space-y-2"
             style={{ left: `${left}px`, top: `${top}px` }}
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
-              <span className="text-[11px] font-bold text-slate-200 truncate">
+              <span className="text-sm font-bold text-slate-100 truncate">
                 {hoveredDeckList.cardName}
               </span>
-              <span className="text-[10px] font-mono text-violet-300 shrink-0">
+              <span className="text-xs font-mono text-violet-300 shrink-0">
                 {hoveredDeckList.decks.length} {hoveredDeckList.decks.length === 1 ? 'deck' : 'decks'}
               </span>
             </div>
-            <ul className="space-y-1 max-h-[240px] overflow-hidden">
+            <ul className="space-y-1.5 max-h-[260px] overflow-hidden">
               {hoveredDeckList.decks.map((d) => (
-                <li key={d.deckId} className="flex items-center justify-between gap-2 text-[11px]">
+                <li key={d.deckId} className="flex items-center justify-between gap-2 text-sm">
                   <span className="text-violet-200 font-medium truncate">{d.deckName}</span>
                   {d.quantity > 1 && (
-                    <span className="text-[10px] font-mono text-violet-400 shrink-0">
+                    <span className="text-xs font-mono text-violet-400 shrink-0">
                       {d.quantity}×
                     </span>
                   )}
