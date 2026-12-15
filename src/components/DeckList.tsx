@@ -11,10 +11,18 @@ import {
   Upload,
   ExternalLink,
   Archive,
-  ArchiveRestore
+  ArchiveRestore,
+  Boxes
 } from 'lucide-react';
 import { Deck, MTGFormat, CollectionCard } from '../types/mtg';
-import { calculateDeckStats, buildCollectionLookup, calculateDeckCompletion } from '../utils/deckUtils';
+import {
+  calculateDeckStats,
+  buildCollectionLookup,
+  calculateDeckCompletion,
+  buildCrossDeckUsageMap,
+  canHaveAnyNumberOfCopies,
+} from '../utils/deckUtils';
+import { getCardNames, normalizeCardQuotes } from '../utils/cardNameUtils';
 import { DeckExportModal } from './DeckExportModal';
 import { DeckService } from '../services/deckService';
 import { scrollToTop } from '../utils/scrollUtils';
@@ -74,15 +82,53 @@ export const DeckList: React.FC<DeckListProps> = ({
     return new Map<string, ReturnType<typeof buildCollectionLookup>>();
   }, [collectionCards]);
 
-  const getDeckCompletion = React.useCallback((d: Deck) => {
+  const getLookupForDeck = React.useCallback((d: Deck) => {
     const key = d.binderId || '__all__';
     let lookup = collectionLookupCache.get(key);
     if (!lookup) {
       lookup = buildCollectionLookup(collectionCards, d.binderId);
       collectionLookupCache.set(key, lookup);
     }
-    return calculateDeckCompletion(d, lookup);
+    return lookup;
   }, [collectionCards, collectionLookupCache]);
+
+  const getDeckCompletion = React.useCallback((d: Deck) => {
+    return calculateDeckCompletion(d, getLookupForDeck(d));
+  }, [getLookupForDeck]);
+
+  const crossDeckUsageMap = React.useMemo(() => buildCrossDeckUsageMap(decks), [decks]);
+
+  const getDeckInUseCount = React.useCallback((d: Deck): number => {
+    if (d.isArchived) return 0;
+    const lookup = getLookupForDeck(d);
+    const seen = new Set<string>();
+    let count = 0;
+
+    (d.cards || []).forEach((c) => {
+      const cat = (c.category || 'main').toLowerCase();
+      if (cat === 'maybeboard') return;
+      if (canHaveAnyNumberOfCopies(c)) return;
+
+      const canonicalName = getCardNames(c).oracleName || c.name;
+      const cleanName = normalizeCardQuotes(
+        (typeof canonicalName === 'string' ? canonicalName : '')
+          .split(' // ')[0]
+          .replace(/\s*[\(\[].*?[\)\]]/g, '')
+      )
+        .trim()
+        .toLowerCase();
+      if (!cleanName || seen.has(cleanName)) return;
+
+      const inCol = lookup.getQuantity(c);
+      const cross = crossDeckUsageMap.get(cleanName);
+      if (inCol > 0 && cross && cross.totalUsed > inCol) {
+        seen.add(cleanName);
+        count += 1;
+      }
+    });
+
+    return count;
+  }, [getLookupForDeck, crossDeckUsageMap]);
 
   // New deck form state
   const [newDeckName, setNewDeckName] = useState('');
@@ -282,6 +328,7 @@ export const DeckList: React.FC<DeckListProps> = ({
           {filteredDecks.map((deck) => {
             const stats = calculateDeckStats(deck);
             const completion = getDeckCompletion(deck);
+            const inUseCount = getDeckInUseCount(deck);
             const coverArt = deck.commanderArtUrl || deck.coverCardUrl || (deck.cards[0]?.imageUrl);
 
             return (
@@ -367,6 +414,15 @@ export const DeckList: React.FC<DeckListProps> = ({
                     {completion.unownedCardsCount > 0 && (
                       <span className="px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/80 text-[10px] font-bold text-amber-300 shadow-xs backdrop-blur-xs whitespace-nowrap tabular-nums">
                         {completion.unownedCardsCount} Missing
+                      </span>
+                    )}
+                    {inUseCount > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-950/90 border border-violet-500/80 text-[10px] font-bold text-violet-200 shadow-xs backdrop-blur-xs whitespace-nowrap tabular-nums"
+                        title={`${inUseCount} card${inUseCount === 1 ? '' : 's'} in this deck have all collection copies in use across active decks`}
+                      >
+                        <Boxes className="w-2.5 h-2.5 text-violet-300" />
+                        <span>{inUseCount} In Use</span>
                       </span>
                     )}
                   </div>
