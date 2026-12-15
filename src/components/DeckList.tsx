@@ -325,11 +325,21 @@ export const DeckList: React.FC<DeckListProps> = ({
 
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/40 to-transparent" />
 
-                  {/* Format Pill & Value */}
-                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 flex-wrap max-w-[65%]">
-                    <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-xs border border-slate-700/80 text-[10px] uppercase font-bold text-fuchsia-400">
-                      {deck.format}
-                    </span>
+                  {/* Top-Left: Format followed by Commander Name (+ Archived underneath if archived) */}
+                  <div className="absolute top-2.5 left-2.5 right-28 flex flex-col items-start gap-1 pointer-events-none">
+                    <div className="flex items-center gap-1.5 max-w-full min-w-0">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-xs border border-slate-700/80 text-[10px] uppercase font-bold text-fuchsia-400 shrink-0">
+                        {deck.format}
+                      </span>
+                      {deck.commanderName && (
+                        <span
+                          className="px-2 py-0.5 rounded-md bg-fuchsia-950/80 backdrop-blur-xs border border-amber-700/80 text-[10px] font-semibold text-fuchsia-300 truncate min-w-0"
+                          title={deck.commanderName}
+                        >
+                          {deck.commanderName}
+                        </span>
+                      )}
+                    </div>
                     {deck.isArchived && (
                       <span
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/90 backdrop-blur-xs border border-amber-500/50 text-[10px] uppercase font-bold text-amber-300"
@@ -339,16 +349,12 @@ export const DeckList: React.FC<DeckListProps> = ({
                         Archived
                       </span>
                     )}
-                    {deck.commanderName && (
-                      <span className="px-2 py-0.5 rounded-md bg-fuchsia-950/80 backdrop-blur-xs border border-amber-700/80 text-[10px] font-semibold text-fuchsia-300 truncate max-w-[140px]">
-                        {deck.commanderName}
-                      </span>
-                    )}
                   </div>
 
-                  <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 flex-wrap justify-end">
+                  {/* Top-Right: Owned badge with Missing badge stacked underneath */}
+                  <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1 pointer-events-none">
                     {completion.total > 0 && (
-                      <span className={`px-2 py-0.5 rounded-md backdrop-blur-xs border text-[10px] font-bold shadow-xs ${
+                      <span className={`px-2 py-0.5 rounded-md backdrop-blur-xs border text-[10px] font-bold shadow-xs whitespace-nowrap tabular-nums ${
                         completion.pct === 100
                           ? 'bg-emerald-950/90 border-emerald-500 text-emerald-300'
                           : completion.pct >= 75
@@ -359,7 +365,7 @@ export const DeckList: React.FC<DeckListProps> = ({
                       </span>
                     )}
                     {completion.unownedCardsCount > 0 && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/80 text-[10px] font-bold text-amber-300 shadow-xs backdrop-blur-xs">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/80 text-[10px] font-bold text-amber-300 shadow-xs backdrop-blur-xs whitespace-nowrap tabular-nums">
                         {completion.unownedCardsCount} Missing
                       </span>
                     )}
