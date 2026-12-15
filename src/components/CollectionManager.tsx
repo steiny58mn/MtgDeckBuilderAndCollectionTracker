@@ -184,6 +184,23 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     clearPreview: onImageClearPreview,
   } = useImageHoverPreview(150);
 
+  const [hoveredDeckList, setHoveredDeckList] = useState<{
+    cardName: string;
+    decks: CrossDeckUsage['decks'];
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const dismissDeckList = () => setHoveredDeckList(null);
+    window.addEventListener('scroll', dismissDeckList, true);
+    window.addEventListener('resize', dismissDeckList);
+    return () => {
+      window.removeEventListener('scroll', dismissDeckList, true);
+      window.removeEventListener('resize', dismissDeckList);
+    };
+  }, []);
+
   // Sync when activeBinder prop changes
   useEffect(() => {
     if (activeBinder) {
@@ -272,11 +289,19 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     }>();
     for (const c of binderFilteredCollection) {
       const names = getCardNames(c);
+      const effectiveColors = getCardEffectiveColors(c as any);
+      const uniqueColors = Array.from(
+        new Set(
+          effectiveColors
+            .map((col) => (col || '').toUpperCase())
+            .filter((col) => col === 'W' || col === 'U' || col === 'B' || col === 'R' || col === 'G')
+        )
+      );
       map.set(c.id, {
         nameLower: `${names.actualName} ${names.oracleName} ${names.unofficialName || ''} ${c.name}`.toLowerCase(),
         setLower: (c.setName || c.set || '').toLowerCase(),
         notesLower: (c.notes || '').toLowerCase(),
-        colors: getCardEffectiveColors(c as any),
+        colors: uniqueColors,
       });
     }
     return map;
@@ -465,7 +490,9 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       if (selectedColor !== 'all' && idx) {
         if (selectedColor === 'colorless') {
           if (idx.colors.length > 0) return false;
-        } else if (!idx.colors.includes(selectedColor)) {
+        } else if (selectedColor === 'multicolor') {
+          if (idx.colors.length <= 1) return false;
+        } else if (idx.colors.length !== 1 || idx.colors[0] !== selectedColor) {
           return false;
         }
       }
@@ -1404,6 +1431,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               value={selectedColor}
               onChange={(e) => updateColor(e.target.value)}
               className="bg-slate-950 border border-slate-800 rounded-lg px-2 sm:px-2.5 py-1.5 text-slate-300 focus:outline-none shrink-0"
+              aria-label="Filter by exact color"
+              title="Filter by exact color (e.g., White shows mono-White cards only)"
             >
               <option value="all">All Colors</option>
               <option value="W">White</option>
@@ -1411,6 +1440,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               <option value="B">Black</option>
               <option value="R">Red</option>
               <option value="G">Green</option>
+              <option value="multicolor">Multicolor</option>
               <option value="colorless">Colorless</option>
             </select>
 
@@ -1911,22 +1941,41 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       const setDisplayName = card.setName || card.set_name || SetIconService.getSetName(setCode) || '';
                       const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';
 
+                      const deckEntry = listDeckUsageByCardId.get(card.id);
+                      const deckUsage = deckEntry?.usage;
+                      const hasDeckUsage = Boolean(deckUsage && deckUsage.decks.length > 0);
+                      const cardHoverInfo = {
+                        imageUrl: getCardLargeImageUrl(card),
+                        fallbackUrl: card.imageUrl,
+                        name: card.name,
+                        scryfallId: card.scryfallId,
+                      };
+
                       return (
                         <tr 
                           key={card.id} 
                           className="hover:bg-slate-800/60 transition-colors group/row cursor-pointer"
-                          onMouseEnter={(e) =>
-                            onImageMouseEnter(e, {
-                              imageUrl: getCardLargeImageUrl(card),
-                              fallbackUrl: card.imageUrl,
-                              name: card.name,
-                              scryfallId: card.scryfallId,
-                            })
-                          }
-                          onMouseMove={onImageMouseMove}
-                          onMouseLeave={onImageMouseLeave}
+                          onMouseEnter={(e) => {
+                            if ((e.target as HTMLElement | null)?.closest?.('[data-no-card-preview="true"]')) {
+                              onImageClearPreview();
+                              return;
+                            }
+                            onImageMouseEnter(e, cardHoverInfo);
+                          }}
+                          onMouseMove={(e) => {
+                            if ((e.target as HTMLElement | null)?.closest?.('[data-no-card-preview="true"]')) {
+                              onImageClearPreview();
+                              return;
+                            }
+                            onImageMouseMove(e);
+                          }}
+                          onMouseLeave={() => {
+                            onImageMouseLeave();
+                            setHoveredDeckList(null);
+                          }}
                           onClick={() => {
                             onImageClearPreview();
+                            setHoveredDeckList(null);
                             onSelectCard(cardToScryfallCard(card));
                           }}
                         >
@@ -2061,21 +2110,48 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           </td>
 
                           {/* 4. Decks (shown once on the first printing row for each card name) */}
-                          <td className="py-2 px-3 max-w-[240px]">
+                          <td
+                            className="py-2 px-3 max-w-[240px]"
+                            data-no-card-preview={hasDeckUsage ? 'true' : undefined}
+                            onMouseEnter={(e) => {
+                              if (!hasDeckUsage || !deckUsage) return;
+                              onImageClearPreview();
+                              setHoveredDeckList({
+                                cardName: getCardNames(card).actualName,
+                                decks: deckUsage.decks,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                            onMouseMove={(e) => {
+                              if (!hasDeckUsage || !deckUsage) return;
+                              onImageClearPreview();
+                              setHoveredDeckList((prev) =>
+                                prev
+                                  ? { ...prev, x: e.clientX, y: e.clientY }
+                                  : {
+                                      cardName: getCardNames(card).actualName,
+                                      decks: deckUsage.decks,
+                                      x: e.clientX,
+                                      y: e.clientY,
+                                    }
+                              );
+                            }}
+                            onMouseLeave={(e) => {
+                              if (!hasDeckUsage) return;
+                              setHoveredDeckList(null);
+                              const related = e.relatedTarget as Node | null;
+                              if (related && e.currentTarget.closest('tr')?.contains(related)) {
+                                onImageMouseEnter(e, cardHoverInfo);
+                              }
+                            }}
+                          >
                             {(() => {
-                              const entry = listDeckUsageByCardId.get(card.id);
-                              const usage = entry?.usage;
-                              if (usage && usage.decks.length > 0) {
-                                const visibleDecks = usage.decks.slice(0, 3);
-                                const remainingCount = usage.decks.length - visibleDecks.length;
-                                const fullTooltip = `In ${usage.decks.length} active deck${usage.decks.length === 1 ? '' : 's'}: ${usage.decks
-                                  .map((d) => (d.quantity > 1 ? `${d.deckName} (${d.quantity}×)` : d.deckName))
-                                  .join(', ')}`;
+                              if (deckUsage && deckUsage.decks.length > 0) {
+                                const visibleDecks = deckUsage.decks.slice(0, 3);
+                                const remainingCount = deckUsage.decks.length - visibleDecks.length;
                                 return (
-                                  <div
-                                    className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug"
-                                    title={fullTooltip}
-                                  >
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug">
                                     {visibleDecks.map((d, idx) => (
                                       <span key={d.deckId} className="inline-flex items-center text-violet-300 font-medium">
                                         <span className="truncate max-w-[160px]">{d.deckName}</span>
@@ -2097,7 +2173,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                   </div>
                                 );
                               }
-                              if (entry?.isDuplicatePrinting) {
+                              if (deckEntry?.isDuplicatePrinting) {
                                 return null;
                               }
                               return <span className="text-slate-700 select-none">—</span>;
@@ -2198,17 +2274,51 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       ) : (
         <div className="text-center py-16 px-4 rounded-2xl bg-slate-900/40 border border-slate-800/80 text-slate-400 space-y-3">
           <Bookmark className="w-10 h-10 mx-auto text-slate-600" />
-          <h3 className="text-base font-semibold text-slate-200">Your binder is empty</h3>
-          <p className="text-xs max-w-sm mx-auto text-slate-500">
-            {searchQuery ? 'No cards match your filter criteria.' : 'Search cards and click "Add to Collection" to catalog your physical or digital Magic cards.'}
-          </p>
-          <button
-            onClick={onOpenSearch}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors mt-2"
-          >
-            <Plus className="w-4 h-4" />
-            Search Cards to Catalog
-          </button>
+          {(() => {
+            const hasActiveFilters = Boolean(
+              searchQuery.trim() ||
+              selectedRarity !== 'all' ||
+              selectedSet !== 'all' ||
+              selectedColor !== 'all' ||
+              onlyFoil
+            );
+            return (
+              <>
+                <h3 className="text-base font-semibold text-slate-200">
+                  {hasActiveFilters ? 'No cards match your filters' : 'Your binder is empty'}
+                </h3>
+                <p className="text-xs max-w-sm mx-auto text-slate-500">
+                  {hasActiveFilters
+                    ? 'Try adjusting or clearing your search and color, set, rarity, or foil filters.'
+                    : 'Search cards and click "Add to Collection" to catalog your physical or digital Magic cards.'}
+                </p>
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      updateRarity('all');
+                      updateSet('all');
+                      updateColor('all');
+                      updateOnlyFoil(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors mt-2 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Clear Filters
+                  </button>
+                ) : (
+                  <button
+                    onClick={onOpenSearch}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors mt-2"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Search Cards to Catalog
+                  </button>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
       <ConfirmModal 
@@ -2223,6 +2333,51 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         confirmText="Delete"
       />
       <ImageHoverPopup preview={hoverPreview} />
+      {hoveredDeckList && (() => {
+        const popWidth = 260;
+        const estimatedHeight = Math.min(320, 48 + hoveredDeckList.decks.length * 24);
+        const padding = 14;
+        const winWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const winHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+        let left = hoveredDeckList.x + 16;
+        if (left + popWidth + padding > winWidth) {
+          left = hoveredDeckList.x - popWidth - 16;
+        }
+        left = Math.max(padding, Math.min(winWidth - popWidth - padding, left));
+        let top = hoveredDeckList.y + 14;
+        if (top + estimatedHeight + padding > winHeight) {
+          top = hoveredDeckList.y - estimatedHeight - 14;
+        }
+        top = Math.max(padding, Math.min(winHeight - estimatedHeight - padding, top));
+
+        return (
+          <div
+            className="pointer-events-none fixed z-[9999] w-[260px] rounded-xl border border-slate-700/90 bg-slate-950/95 backdrop-blur-md shadow-2xl p-3 space-y-2"
+            style={{ left: `${left}px`, top: `${top}px` }}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+              <span className="text-[11px] font-bold text-slate-200 truncate">
+                {hoveredDeckList.cardName}
+              </span>
+              <span className="text-[10px] font-mono text-violet-300 shrink-0">
+                {hoveredDeckList.decks.length} {hoveredDeckList.decks.length === 1 ? 'deck' : 'decks'}
+              </span>
+            </div>
+            <ul className="space-y-1 max-h-[240px] overflow-hidden">
+              {hoveredDeckList.decks.map((d) => (
+                <li key={d.deckId} className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-violet-200 font-medium truncate">{d.deckName}</span>
+                  {d.quantity > 1 && (
+                    <span className="text-[10px] font-mono text-violet-400 shrink-0">
+                      {d.quantity}×
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })()}
       <DualClickCardModal card={peekCard} onClose={() => setPeekCard(null)} />
 
       {showImportModal && (
