@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 export interface ImageHoverInfo {
   imageUrl: string;
@@ -18,7 +18,7 @@ export function useImageHoverPreview(delay: number = 150) {
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const pendingRef = useRef<ActiveHoverPreview | null>(null);
 
-  const handleMouseEnter = (e: React.MouseEvent, info: ImageHoverInfo) => {
+  const handleMouseEnter = useCallback((e: React.MouseEvent, info: ImageHoverInfo) => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
     }
@@ -32,24 +32,24 @@ export function useImageHoverPreview(delay: number = 150) {
         setActivePreview(pendingRef.current);
       }
     }, delay);
-  };
+  }, [delay]);
 
-  const handleMouseMove = (e: React.MouseEvent) => {
+  const handleMouseMove = useCallback((e: React.MouseEvent) => {
     if (pendingRef.current) {
       pendingRef.current.x = e.clientX;
       pendingRef.current.y = e.clientY;
     }
     setActivePreview((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
-  };
+  }, []);
 
-  const handleMouseLeave = () => {
+  const handleMouseLeave = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
     pendingRef.current = null;
     setActivePreview(null);
-  };
+  }, []);
 
   useEffect(() => {
     const handleDismiss = () => {

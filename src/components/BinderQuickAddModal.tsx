@@ -312,6 +312,9 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     clearPreview: onImageClearPreview,
   } = useImageHoverPreview(150);
 
+  const clearPreviewRef = useRef(onImageClearPreview);
+  clearPreviewRef.current = onImageClearPreview;
+
   useEffect(() => {
     if (isOpen) {
       setSessionAddedCount(0);
@@ -333,9 +336,9 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
       return () => clearTimeout(timer);
     } else {
       abortRef.current?.abort();
-      onImageClearPreview();
+      clearPreviewRef.current();
     }
-  }, [isOpen, onImageClearPreview]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
