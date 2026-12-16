@@ -49,10 +49,11 @@ import { handleCardImageError, getCardFromLocalCache } from '../services/api';
 import { scrollToTop } from '../utils/scrollUtils';
 import { getCardColorCategoryRank, getCardColorGroup, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
-import { combineCollectionCards } from '../utils/cardUtils';
+import { combineCollectionCards, isSameCardPrinting } from '../utils/cardUtils';
 import { ScrollToTopButton } from './ScrollToTopButton';
 import { BinderSyncIndicator } from './BinderSyncIndicator';
 import { BinderCardTile } from './BinderCardTile';
+import { BinderQuickAddModal, AddedBinderCardTarget } from './BinderQuickAddModal';
 import { SetIcon } from './SetIcon';
 import { SetIconService } from '../services/setIconService';
 import {
@@ -76,6 +77,60 @@ const BinderChecklist = lazy(() =>
   import('./BinderChecklist').then((m) => ({ default: m.BinderChecklist }))
 );
 
+function getCanonicalDeckCardKey(card: { name?: string; [key: string]: any }): string {
+  const canonicalName = getCardNames(card).oracleName || card.name || '';
+  return normalizeCardQuotes(
+    (typeof canonicalName === 'string' ? canonicalName : '')
+      .split(' // ')[0]
+      .replace(/\s*[\(\[].*?[\)\]]/g, '')
+  )
+    .trim()
+    .toLowerCase();
+}
+
+const VALID_VIEW_MODES = ['grid', 'list', 'table', 'category-grid', 'checklist'] as const;
+const VALID_COLOR_FILTERS = ['all', 'W', 'U', 'B', 'R', 'G', 'multicolor', 'colorless', 'land'] as const;
+const VALID_RARITY_FILTERS = ['all', 'mythic', 'rare', 'uncommon', 'common'] as const;
+
+interface PersistedBinderFilters {
+  searchQuery: string;
+  selectedRarity: string;
+  selectedSet: string;
+  selectedColor: string;
+  selectedDeck: string;
+  onlyFoil: boolean;
+  selectedCategoryTab: string;
+}
+
+const DEFAULT_BINDER_FILTERS: PersistedBinderFilters = {
+  searchQuery: '',
+  selectedRarity: 'all',
+  selectedSet: 'all',
+  selectedColor: 'all',
+  selectedDeck: 'all',
+  onlyFoil: false,
+  selectedCategoryTab: 'all',
+};
+
+function readPersistedBinderFilters(binderId?: string | null): PersistedBinderFilters {
+  try {
+    const raw = localStorage.getItem(`collection_filters_${binderId || 'all'}`);
+    if (!raw) return { ...DEFAULT_BINDER_FILTERS };
+    const parsed = JSON.parse(raw);
+    return {
+      searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
+      selectedRarity: VALID_RARITY_FILTERS.includes(parsed.selectedRarity) ? parsed.selectedRarity : 'all',
+      selectedSet: typeof parsed.selectedSet === 'string' ? parsed.selectedSet : 'all',
+      selectedColor: VALID_COLOR_FILTERS.includes(parsed.selectedColor) ? parsed.selectedColor : 'all',
+      selectedDeck: typeof parsed.selectedDeck === 'string' ? parsed.selectedDeck : 'all',
+      onlyFoil: Boolean(parsed.onlyFoil),
+      selectedCategoryTab: typeof parsed.selectedCategoryTab === 'string' ? parsed.selectedCategoryTab : 'all',
+    };
+  } catch {
+    return { ...DEFAULT_BINDER_FILTERS };
+  }
+}
+
 interface CollectionManagerProps {
   collection: CollectionCard[];
   binders?: Binder[];
@@ -93,6 +148,7 @@ interface CollectionManagerProps {
   onOpenSearch: () => void;
   onSelectCard: (card: ScryfallCard) => void;
   onOpenScanner?: () => void;
+  onAddCardToBinder?: (card: ScryfallCard, isFoil: boolean, quantity?: number) => Promise<void> | void;
 }
 
 export const CollectionManager: React.FC<CollectionManagerProps> = ({
@@ -112,6 +168,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   onOpenSearch,
   onSelectCard,
   onOpenScanner,
+  onAddCardToBinder,
 }) => {
   const [selectedBinderFilter, setSelectedBinderFilter] = useState<string>(
     activeBinder ? activeBinder.id : 'all'
@@ -128,11 +185,64 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   }, [activeBinder?.id]);
 
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedRarity, setSelectedRarity] = useState<string>('all');
-  const [selectedSet, setSelectedSet] = useState<string>('all');
-  const [selectedColor, setSelectedColor] = useState<string>('all');
-  const [onlyFoil, setOnlyFoil] = useState(false);
+  const currentFilterBinderId = activeBinder?.id || 'all';
+  const initialFiltersRef = useRef<PersistedBinderFilters | null>(null);
+  if (!initialFiltersRef.current) {
+    initialFiltersRef.current = readPersistedBinderFilters(currentFilterBinderId);
+  }
+  const activeFilterBinderIdRef = useRef<string>(currentFilterBinderId);
+
+  const [searchQuery, setSearchQuery] = useState(() => initialFiltersRef.current!.searchQuery);
+  const [selectedRarity, setSelectedRarity] = useState<string>(() => initialFiltersRef.current!.selectedRarity);
+  const [selectedSet, setSelectedSet] = useState<string>(() => initialFiltersRef.current!.selectedSet);
+  const [selectedColor, setSelectedColor] = useState<string>(() => initialFiltersRef.current!.selectedColor);
+  const [selectedDeck, setSelectedDeck] = useState<string>(() => initialFiltersRef.current!.selectedDeck);
+  const [onlyFoil, setOnlyFoil] = useState<boolean>(() => initialFiltersRef.current!.onlyFoil);
+
+  // Live decks subscription for showing which active decks use each binder card & filtering by deck
+  const [allDecks, setAllDecks] = useState<Deck[]>(() => DeckService.getLocalDecks());
+  useEffect(() => {
+    setAllDecks(DeckService.getLocalDecks());
+    return DeckService.subscribeDecks((decks) => setAllDecks(decks));
+  }, []);
+
+  const crossDeckUsageMap = useMemo(() => buildCrossDeckUsageMap(allDecks), [allDecks]);
+
+  const deckCardNamesMap = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const deck of allDecks) {
+      const names = new Set<string>();
+      for (const c of deck.cards || []) {
+        const cat = (c.category || 'main').toLowerCase();
+        if (cat === 'maybeboard') continue;
+        const key = getCanonicalDeckCardKey(c);
+        if (key) names.add(key);
+      }
+      map.set(deck.id, names);
+    }
+    return map;
+  }, [allDecks]);
+
+  const sortedDecksForFilter = useMemo(() => {
+    return [...allDecks].sort((a, b) => {
+      if (Boolean(a.isArchived) !== Boolean(b.isArchived)) {
+        return a.isArchived ? 1 : -1;
+      }
+      return (a.name || '').localeCompare(b.name || '');
+    });
+  }, [allDecks]);
+
+  useEffect(() => {
+    if (
+      allDecks.length > 0 &&
+      selectedDeck !== 'all' &&
+      selectedDeck !== 'in-any-deck' &&
+      selectedDeck !== 'not-in-decks' &&
+      !allDecks.some((d) => d.id === selectedDeck)
+    ) {
+      setSelectedDeck('all');
+    }
+  }, [selectedDeck, allDecks]);
   const [sortBy, setSortBy] = useState<'price-desc' | 'price-asc' | 'value' | 'name' | 'name-desc' | 'recent' | 'profit' | 'cmc' | 'color'>(() => {
     try {
       const saved = localStorage.getItem('collection_sort_by');
@@ -148,9 +258,65 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       localStorage.setItem('collection_sort_by', sortBy);
     } catch {}
   }, [sortBy]);
-  const [viewMode, setViewMode] = useState<'grid' | 'list' | 'table' | 'category-grid' | 'checklist'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'list' | 'table' | 'category-grid' | 'checklist'>(() => {
+    try {
+      const saved = localStorage.getItem('collection_view_mode');
+      if (saved && (VALID_VIEW_MODES as readonly string[]).includes(saved)) {
+        return saved as any;
+      }
+    } catch {}
+    return 'grid';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('collection_view_mode', viewMode);
+    } catch {}
+  }, [viewMode]);
+
   const [confirmState, setConfirmState] = useState<{isOpen: boolean, title: string, message: string, onConfirm: () => void}>({isOpen: false, title: '', message: '', onConfirm: () => {}});
-  const [selectedCategoryTab, setSelectedCategoryTab] = useState<string>('all');
+  const [selectedCategoryTab, setSelectedCategoryTab] = useState<string>(() => initialFiltersRef.current!.selectedCategoryTab);
+
+  // Load saved filters when switching between binders
+  useEffect(() => {
+    if (activeFilterBinderIdRef.current !== currentFilterBinderId) {
+      const next = readPersistedBinderFilters(currentFilterBinderId);
+      activeFilterBinderIdRef.current = currentFilterBinderId;
+      setSearchQuery(next.searchQuery);
+      setSelectedRarity(next.selectedRarity);
+      setSelectedSet(next.selectedSet);
+      setSelectedColor(next.selectedColor);
+      setSelectedDeck(next.selectedDeck);
+      setOnlyFoil(next.onlyFoil);
+      setSelectedCategoryTab(next.selectedCategoryTab);
+    }
+  }, [currentFilterBinderId]);
+
+  // Persist current binder's filters across refreshes
+  useEffect(() => {
+    if (activeFilterBinderIdRef.current !== currentFilterBinderId) return;
+    try {
+      const payload: PersistedBinderFilters = {
+        searchQuery,
+        selectedRarity,
+        selectedSet,
+        selectedColor,
+        selectedDeck,
+        onlyFoil,
+        selectedCategoryTab,
+      };
+      localStorage.setItem(`collection_filters_${currentFilterBinderId}`, JSON.stringify(payload));
+    } catch {}
+  }, [
+    currentFilterBinderId,
+    searchQuery,
+    selectedRarity,
+    selectedSet,
+    selectedColor,
+    selectedDeck,
+    onlyFoil,
+    selectedCategoryTab,
+  ]);
   const [categoryLimits, setCategoryLimits] = useState<Record<string, number>>({});
   const [isRefreshingPrices, setIsRefreshingPrices] = useState(false);
   const [refreshToast, setRefreshToast] = useState<string | null>(null);
@@ -215,6 +381,15 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const [displayLimit, setDisplayLimit] = useState(INITIAL_PAGE_SIZE);
   const priceCheckAttempted = useRef<Set<string>>(new Set());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Quick Add modal & reveal/highlight tracking for newly added binder cards
+  const [showQuickAddModal, setShowQuickAddModal] = useState(false);
+  const [pendingRevealTargets, setPendingRevealTargets] = useState<AddedBinderCardTarget[]>([]);
+  const [highlightedCardIds, setHighlightedCardIds] = useState<string[]>([]);
+  const lastAddedCardIdRef = useRef<string | null>(null);
+  const sessionAddedIdsRef = useRef<string[]>([]);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightedIdSet = useMemo(() => new Set(highlightedCardIds), [highlightedCardIds]);
 
   // Multi-copy foil conversion dialog state
   const [foilModalData, setFoilModalData] = useState<{
@@ -287,6 +462,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       notesLower: string;
       colors: string[];
       colorGroup: 'W' | 'U' | 'B' | 'R' | 'G' | 'multi' | 'colorless' | 'land';
+      oracleKey: string;
     }>();
     for (const c of binderFilteredCollection) {
       const names = getCardNames(c);
@@ -304,6 +480,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         notesLower: (c.notes || '').toLowerCase(),
         colors: uniqueColors,
         colorGroup: getCardColorGroup(c as any),
+        oracleKey: getCanonicalDeckCardKey(c),
       });
     }
     return map;
@@ -473,7 +650,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   // Reset displayLimit whenever filters or sort criteria change
   useEffect(() => {
     setDisplayLimit(INITIAL_PAGE_SIZE);
-  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, onlyFoil, sortBy, selectedCategoryTab]);
+  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, selectedDeck, onlyFoil, sortBy, selectedCategoryTab]);
 
   // Fast filtered cards (memoized using pre-indexed search strings)
   const filteredCards = useMemo(() => {
@@ -500,11 +677,21 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           return false;
         }
       }
+      if (selectedDeck !== 'all' && idx) {
+        if (selectedDeck === 'in-any-deck') {
+          if (!crossDeckUsageMap.has(idx.oracleKey)) return false;
+        } else if (selectedDeck === 'not-in-decks') {
+          if (crossDeckUsageMap.has(idx.oracleKey)) return false;
+        } else {
+          const deckNames = deckCardNamesMap.get(selectedDeck);
+          if (!deckNames || !deckNames.has(idx.oracleKey)) return false;
+        }
+      }
       if (onlyFoil && !item.isFoil) return false;
 
       return true;
     });
-  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, onlyFoil]);
+  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, selectedDeck, crossDeckUsageMap, deckCardNamesMap, onlyFoil]);
 
 
 
@@ -703,15 +890,6 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       : (groupedCategories[selectedCategoryTab] || sortedCards);
   }, [selectedCategoryTab, sortedCards, groupedCategories]);
 
-  // Live decks subscription for showing which active decks use each binder card
-  const [allDecks, setAllDecks] = useState<Deck[]>(() => DeckService.getLocalDecks());
-  useEffect(() => {
-    setAllDecks(DeckService.getLocalDecks());
-    return DeckService.subscribeDecks((decks) => setAllDecks(decks));
-  }, []);
-
-  const crossDeckUsageMap = useMemo(() => buildCrossDeckUsageMap(allDecks), [allDecks]);
-
   // Progressive slicing for instant DOM rendering
   const visibleCards = useMemo(() => {
     if (viewMode === 'category-grid') return displayedCards;
@@ -726,14 +904,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
     const seenNames = new Set<string>();
     for (const card of visibleCards) {
-      const canonicalName = getCardNames(card).oracleName || card.name;
-      const cleanName = normalizeCardQuotes(
-        (typeof canonicalName === 'string' ? canonicalName : '')
-          .split(' // ')[0]
-          .replace(/\s*[\(\[].*?[\)\]]/g, '')
-      )
-        .trim()
-        .toLowerCase();
+      const cleanName = getCanonicalDeckCardKey(card);
 
       if (!cleanName) {
         result.set(card.id, { usage: null, isDuplicatePrinting: false });
@@ -771,6 +942,205 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     return () => observer.disconnect();
   }, [displayedCards.length, visibleCards.length, viewMode]);
 
+  const scrollToAndHighlightCards = useCallback((ids: string[], focusId?: string | null) => {
+    if (ids.length === 0) return;
+    setHighlightedCardIds((prev) => Array.from(new Set([...prev, ...ids])));
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedCardIds([]);
+      highlightTimerRef.current = null;
+    }, 4000);
+
+    const scrollTargetId = focusId || ids[ids.length - 1];
+    if (scrollTargetId) {
+      lastAddedCardIdRef.current = scrollTargetId;
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const el = document.querySelector(`[data-binder-card-id="${scrollTargetId}"]`);
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 60);
+      });
+    }
+  }, []);
+
+  // Automatically reveal, paginate to, scroll to, and highlight newly added card(s) in their sorted/grouped position
+  useEffect(() => {
+    if (pendingRevealTargets.length === 0) return;
+
+    const findMatchingCard = (target: AddedBinderCardTarget): CollectionCard | undefined => {
+      const targetFoil = Boolean(target.isFoil);
+      const exactIdMatch = binderFilteredCollection.find(
+        (c) => Boolean(c.isFoil) === targetFoil && c.scryfallId && target.scryfallId && c.scryfallId === target.scryfallId
+      );
+      if (exactIdMatch) return exactIdMatch;
+
+      const printingMatch = binderFilteredCollection.find(
+        (c) =>
+          Boolean(c.isFoil) === targetFoil &&
+          isSameCardPrinting(c, {
+            id: target.scryfallId,
+            name: target.name,
+            set: target.set,
+            collector_number: target.collectorNumber,
+          })
+      );
+      if (printingMatch) return printingMatch;
+
+      const targetKey = getCanonicalDeckCardKey({ name: target.name });
+      return binderFilteredCollection.find(
+        (c) => Boolean(c.isFoil) === targetFoil && getCanonicalDeckCardKey(c) === targetKey
+      );
+    };
+
+    const matchedCards: CollectionCard[] = [];
+    for (const t of pendingRevealTargets) {
+      const match = findMatchingCard(t);
+      if (match && !matchedCards.some((m) => m.id === match.id)) {
+        matchedCards.push(match);
+      }
+    }
+
+    if (matchedCards.length === 0) return;
+
+    // 1. Ensure checklist mode switches to a card layout so the added card is shown
+    if (viewMode === 'checklist') {
+      setViewMode('grid');
+      return;
+    }
+
+    // 2. Relax only active filters that would hide the newly added card(s)
+    const visibleFilteredIds = new Set(filteredCards.map((c) => c.id));
+    const hiddenMatches = matchedCards.filter((m) => !visibleFilteredIds.has(m.id));
+    if (hiddenMatches.length > 0) {
+      let relaxedAny = false;
+      for (const m of hiddenMatches) {
+        const idx = cardSearchIndexMap.get(m.id);
+        const q = searchQuery.trim().toLowerCase();
+        if (q && idx && !idx.nameLower.includes(q) && !idx.setLower.includes(q) && !idx.notesLower.includes(q)) {
+          setSearchQuery('');
+          relaxedAny = true;
+        }
+        if (selectedRarity !== 'all' && m.rarity !== selectedRarity) {
+          setSelectedRarity('all');
+          relaxedAny = true;
+        }
+        if (selectedSet !== 'all' && m.setName !== selectedSet && m.set !== selectedSet) {
+          setSelectedSet('all');
+          relaxedAny = true;
+        }
+        if (selectedColor !== 'all' && idx) {
+          const colorMatches =
+            selectedColor === 'land'
+              ? idx.colorGroup === 'land'
+              : selectedColor === 'colorless'
+                ? idx.colorGroup === 'colorless'
+                : selectedColor === 'multicolor'
+                  ? idx.colorGroup === 'multi'
+                  : idx.colorGroup === selectedColor;
+          if (!colorMatches) {
+            setSelectedColor('all');
+            relaxedAny = true;
+          }
+        }
+        if (selectedDeck !== 'all' && idx) {
+          const deckMatches =
+            selectedDeck === 'in-any-deck'
+              ? crossDeckUsageMap.has(idx.oracleKey)
+              : selectedDeck === 'not-in-decks'
+                ? !crossDeckUsageMap.has(idx.oracleKey)
+                : Boolean(deckCardNamesMap.get(selectedDeck)?.has(idx.oracleKey));
+          if (!deckMatches) {
+            setSelectedDeck('all');
+            relaxedAny = true;
+          }
+        }
+        if (onlyFoil && !m.isFoil) {
+          setOnlyFoil(false);
+          relaxedAny = true;
+        }
+      }
+      if (relaxedAny) return;
+      // Wait for deferredSearchQuery to catch up if searchQuery was just cleared
+      if (deferredSearchQuery !== searchQuery) return;
+    }
+
+    // 3. Ensure category-grid limits or selectedCategoryTab expose all matched cards
+    if (viewMode === 'category-grid') {
+      const limitUpdates: Record<string, number> = {};
+      for (const cat of categoryConfigs) {
+        const currentLimit = categoryLimits[cat.name] || 25;
+        let maxCatIdx = -1;
+        for (const m of matchedCards) {
+          const idx = cat.cards.findIndex((c) => c.id === m.id);
+          if (idx > maxCatIdx) maxCatIdx = idx;
+        }
+        if (maxCatIdx >= currentLimit) {
+          limitUpdates[cat.name] = maxCatIdx + 12;
+        }
+      }
+      if (Object.keys(limitUpdates).length > 0) {
+        setCategoryLimits((prev) => ({ ...prev, ...limitUpdates }));
+        return;
+      }
+    } else {
+      const displayedIdSet = new Set(displayedCards.map((c) => c.id));
+      if (selectedCategoryTab !== 'all' && matchedCards.some((m) => !displayedIdSet.has(m.id))) {
+        setSelectedCategoryTab('all');
+        return;
+      }
+
+      let maxIdx = -1;
+      for (const m of matchedCards) {
+        const idx = displayedCards.findIndex((c) => c.id === m.id);
+        if (idx > maxIdx) maxIdx = idx;
+      }
+      if (maxIdx >= displayLimit) {
+        setDisplayLimit(maxIdx + 20);
+        return;
+      }
+    }
+
+    // 4. Cards are now in the rendered DOM slice — scroll to the latest card & highlight all added cards
+    const matchedIds = matchedCards.map((m) => m.id);
+    const latestId = matchedIds[matchedIds.length - 1];
+    sessionAddedIdsRef.current = Array.from(new Set([...sessionAddedIdsRef.current, ...matchedIds]));
+    setPendingRevealTargets([]);
+    scrollToAndHighlightCards(matchedIds, latestId);
+  }, [
+    pendingRevealTargets,
+    binderFilteredCollection,
+    filteredCards,
+    displayedCards,
+    categoryConfigs,
+    categoryLimits,
+    displayLimit,
+    viewMode,
+    selectedCategoryTab,
+    cardSearchIndexMap,
+    searchQuery,
+    deferredSearchQuery,
+    selectedRarity,
+    selectedSet,
+    selectedColor,
+    selectedDeck,
+    onlyFoil,
+    crossDeckUsageMap,
+    deckCardNamesMap,
+    scrollToAndHighlightCards,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
   // Smooth concurrent transition setters
   const updateSortBy = useCallback((val: typeof sortBy) => {
     startTransition(() => {
@@ -794,6 +1164,12 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const updateColor = useCallback((val: string) => {
     startTransition(() => {
       setSelectedColor(val);
+    });
+  }, [startTransition]);
+
+  const updateDeckFilter = useCallback((val: string) => {
+    startTransition(() => {
+      setSelectedDeck(val);
     });
   }, [startTransition]);
 
@@ -850,7 +1226,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-full overflow-x-hidden">
+    <div className="space-y-6 pb-20 max-w-full overflow-x-hidden">
       {/* Binder Management Bar */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-3 max-w-full overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1449,6 +1825,28 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               <option value="land">Lands</option>
             </select>
 
+            {/* Deck Filter */}
+            <select
+              value={selectedDeck}
+              onChange={(e) => updateDeckFilter(e.target.value)}
+              className="bg-slate-950 border border-slate-800 rounded-lg px-2 sm:px-2.5 py-1.5 text-slate-300 focus:outline-none max-w-[140px] sm:max-w-[175px] truncate shrink-0"
+              aria-label="Filter by deck"
+              title="Show only binder cards included in the selected deck"
+            >
+              <option value="all">All Decks</option>
+              <option value="in-any-deck">In Active Decks</option>
+              <option value="not-in-decks">Not in Active Decks</option>
+              {sortedDecksForFilter.length > 0 && (
+                <optgroup label="Specific Deck">
+                  {sortedDecksForFilter.map((deck) => (
+                    <option key={deck.id} value={deck.id}>
+                      {deck.name || 'Untitled Deck'}{deck.isArchived ? ' (Archived)' : ''}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+
             {/* Sort */}
             <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full">
               <select
@@ -1612,7 +2010,12 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           return (
                             <div
                               key={card.id}
-                              className="group px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-800/50 transition-colors"
+                              data-binder-card-id={card.id}
+                              className={`group px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                                highlightedIdSet.has(card.id)
+                                  ? 'bg-emerald-950/60 ring-2 ring-inset ring-emerald-400/90'
+                                  : 'hover:bg-slate-800/50'
+                              }`}
                             >
                               {/* Left: Thumbnail & Name */}
                               <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1838,6 +2241,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                     key={card.id}
                     card={card}
                     activeDeckName={activeDeck?.name || null}
+                    isHighlighted={highlightedIdSet.has(card.id)}
                     wasChordTriggeredRecently={wasChordTriggeredRecently}
                     getCardChordProps={getCardChordProps}
                     onImageClearPreview={onImageClearPreview}
@@ -1958,8 +2362,13 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
                       return (
                         <tr 
-                          key={card.id} 
-                          className="hover:bg-slate-800/60 transition-colors group/row cursor-pointer"
+                          key={card.id}
+                          data-binder-card-id={card.id}
+                          className={`transition-colors group/row cursor-pointer ${
+                            highlightedIdSet.has(card.id)
+                              ? 'bg-emerald-950/60 ring-2 ring-inset ring-emerald-400/90'
+                              : 'hover:bg-slate-800/60'
+                          }`}
                           onMouseEnter={(e) => {
                             if ((e.target as HTMLElement | null)?.closest?.('[data-no-card-preview="true"]')) {
                               onImageClearPreview();
@@ -2285,6 +2694,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               selectedRarity !== 'all' ||
               selectedSet !== 'all' ||
               selectedColor !== 'all' ||
+              selectedDeck !== 'all' ||
               onlyFoil
             );
             return (
@@ -2294,7 +2704,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 </h3>
                 <p className="text-xs max-w-sm mx-auto text-slate-500">
                   {hasActiveFilters
-                    ? 'Try adjusting or clearing your search and color, set, rarity, or foil filters.'
+                    ? 'Try adjusting or clearing your search and color, deck, set, rarity, or foil filters.'
                     : 'Search cards and click "Add to Collection" to catalog your physical or digital Magic cards.'}
                 </p>
                 {hasActiveFilters ? (
@@ -2305,6 +2715,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       updateRarity('all');
                       updateSet('all');
                       updateColor('all');
+                      updateDeckFilter('all');
                       updateOnlyFoil(false);
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors mt-2 cursor-pointer"
@@ -2542,8 +2953,55 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         </div>
       )}
 
-      {/* Floating Go to Top Button */}
-      <ScrollToTopButton />
+      {onAddCardToBinder && (
+        <BinderQuickAddModal
+          isOpen={showQuickAddModal}
+          binderName={activeBinder?.name || 'Binder'}
+          existingCards={binderFilteredCollection}
+          onClose={() => {
+            setShowQuickAddModal(false);
+            if (sessionAddedIdsRef.current.length > 0) {
+              scrollToAndHighlightCards(sessionAddedIdsRef.current, lastAddedCardIdRef.current);
+            }
+          }}
+          onAddCard={async (card, isFoil, qty) => {
+            await onAddCardToBinder(card, isFoil, qty);
+          }}
+          onCardAdded={(target) => {
+            setPendingRevealTargets((prev) => [...prev, target]);
+          }}
+          onViewAddedInBinder={() => {
+            if (sessionAddedIdsRef.current.length > 0) {
+              scrollToAndHighlightCards(sessionAddedIdsRef.current, lastAddedCardIdRef.current);
+            } else if (lastAddedCardIdRef.current) {
+              scrollToAndHighlightCards([lastAddedCardIdRef.current], lastAddedCardIdRef.current);
+            }
+          }}
+          onOpenFullSearch={onOpenSearch}
+        />
+      )}
+
+      {/* Floating Go to Top Button (stacked cleanly above Add Cards FAB) */}
+      <ScrollToTopButton className="bottom-20 right-6" />
+
+      {/* Floating Add Cards Button */}
+      <button
+        type="button"
+        onClick={() => {
+          if (onAddCardToBinder) {
+            sessionAddedIdsRef.current = [];
+            lastAddedCardIdRef.current = null;
+            setShowQuickAddModal(true);
+          } else {
+            onOpenSearch();
+          }
+        }}
+        className="fixed bottom-6 right-6 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 shadow-2xl shadow-emerald-950/80 text-xs sm:text-sm font-bold transition-all cursor-pointer active:scale-95"
+        title="Add cards to this binder"
+      >
+        <Plus className="w-4 h-4 shrink-0" />
+        <span>Add Cards</span>
+      </button>
     </div>
   );
 };

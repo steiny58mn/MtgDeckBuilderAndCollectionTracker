@@ -16,6 +16,7 @@ import { SetIcon } from './SetIcon';
 export interface BinderCardTileProps {
   card: CollectionCard;
   activeDeckName: string | null;
+  isHighlighted?: boolean;
   wasChordTriggeredRecently: () => boolean;
   getCardChordProps: (cardInfo: any) => any;
   onImageClearPreview: () => void;
@@ -29,6 +30,7 @@ export interface BinderCardTileProps {
 const BinderCardTileInner: React.FC<BinderCardTileProps> = ({
   card,
   activeDeckName,
+  isHighlighted = false,
   wasChordTriggeredRecently,
   getCardChordProps,
   onImageClearPreview,
@@ -71,7 +73,14 @@ const BinderCardTileInner: React.FC<BinderCardTileProps> = ({
         : 'Click to change to Foil';
 
   return (
-    <div className="group relative bg-slate-900 border border-slate-800 hover:border-emerald-500/60 rounded-xl overflow-hidden shadow-lg transition-all duration-200 flex flex-col justify-between">
+    <div
+      data-binder-card-id={card.id}
+      className={`group relative bg-slate-900 border rounded-xl overflow-hidden shadow-lg transition-all duration-300 flex flex-col justify-between ${
+        isHighlighted
+          ? 'border-emerald-400 ring-2 ring-emerald-400/90 shadow-emerald-500/30 shadow-2xl scale-[1.01]'
+          : 'border-slate-800 hover:border-emerald-500/60'
+      }`}
+    >
       {/* Card Visual */}
       <div
         onClick={() => {
@@ -316,6 +325,7 @@ export const BinderCardTile = React.memo(BinderCardTileInner, (prev, next) => {
     prev.card.set === next.card.set &&
     prev.card.collectorNumber === next.card.collectorNumber &&
     prev.card.name === next.card.name &&
-    prev.activeDeckName === next.activeDeckName
+    prev.activeDeckName === next.activeDeckName &&
+    prev.isHighlighted === next.isHighlighted
   );
 });

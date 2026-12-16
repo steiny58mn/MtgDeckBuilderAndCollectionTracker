@@ -1623,6 +1623,9 @@ export default function App() {
                 }}
                 onSelectCard={(c) => setInspectedCard(c)}
                 onOpenScanner={() => setIsScannerOpen(true)}
+                onAddCardToBinder={async (card, isFoil, quantity = 1) => {
+                  await handleAddCardToCollection(card, quantity, isFoil, 'NM', undefined, activeBinder?.id, true);
+                }}
               />
             </Suspense>
           ) : (
