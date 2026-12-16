@@ -1418,7 +1418,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   };
 
   return (
-    <div className="space-y-6 pb-20 max-w-full overflow-x-hidden">
+    <div className="space-y-6 pb-20 max-w-full overflow-x-clip">
       {/* Binder Management Bar */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-3 max-w-full overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1899,7 +1899,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       </div>
 
       {/* Search and Filters Bar (Sticky on desktop for fast filtering in large binders) */}
-      <div className="md:sticky md:top-16 z-20 bg-slate-900/95 backdrop-blur-md border border-slate-800 p-3.5 sm:p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-hidden">
+      <div className={`md:sticky md:top-16 ${isExcludeSetsOpen ? 'z-40' : 'z-20'} bg-slate-900/95 backdrop-blur-md border border-slate-800 p-3.5 sm:p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-visible`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {/* Search box */}
           <div className="relative flex-1 min-w-0">
@@ -2031,7 +2031,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               </button>
 
               {isExcludeSetsOpen && (
-                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-72 sm:w-80 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl z-40 overflow-hidden">
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-[min(20rem,calc(100vw-2rem))] sm:w-80 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl z-50 overflow-hidden">
                   <div className="px-3 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
                       <EyeOff className="w-3.5 h-3.5 text-rose-400" />
@@ -2048,77 +2048,109 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                     )}
                   </div>
 
-                  <div className="p-2.5 border-b border-slate-800/80 space-y-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        ref={excludeSetInputRef}
-                        type="text"
-                        value={excludeSetSearch}
-                        onChange={(e) => setExcludeSetSearch(e.target.value)}
-                        placeholder="Search sets (e.g. Unstable, Conspiracy)..."
-                        className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500/70 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
-                      />
-                      {excludeSetSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setExcludeSetSearch('')}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
-                          aria-label="Clear set filter search"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
+                  {(() => {
+                    const q = excludeSetSearch.trim().toLowerCase();
+                    const filteredEntries = availableSetEntries.filter((entry) => {
+                      if (!q) return true;
+                      return (
+                        entry.name.toLowerCase().includes(q) ||
+                        entry.code.toLowerCase().includes(q)
+                      );
+                    });
+                    const orderedEntries = [...filteredEntries].sort((a, b) => {
+                      const aEx = excludedSetSet.has(a.key) || excludedSetSet.has(a.name.toLowerCase());
+                      const bEx = excludedSetSet.has(b.key) || excludedSetSet.has(b.name.toLowerCase());
+                      if (aEx !== bEx) return aEx ? -1 : 1;
+                      return a.name.localeCompare(b.name);
+                    });
+                    const unexcludedMatches = orderedEntries.filter(
+                      (e) => !excludedSetSet.has(e.key) && !excludedSetSet.has(e.name.toLowerCase())
+                    );
 
-                    {unstableAndConspiracyKeys.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={toggleUnstableAndConspiracy}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                          allUnstableAndConspiracyExcluded
-                            ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate">
-                          {allUnstableAndConspiracyExcluded
-                            ? 'Unstable & Conspiracy Hidden'
-                            : 'Hide Unstable & Conspiracy'}
-                        </span>
-                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
-                          {allUnstableAndConspiracyExcluded ? 'Click to show' : `${unstableAndConspiracyKeys.length} ${unstableAndConspiracyKeys.length === 1 ? 'set' : 'sets'}`}
-                        </span>
-                      </button>
-                    )}
-                  </div>
+                    const excludeMatchingSets = () => {
+                      if (unexcludedMatches.length === 0) return;
+                      updateExcludedSets(
+                        Array.from(new Set([...excludedSets, ...unexcludedMatches.map((e) => e.key)]))
+                      );
+                    };
 
-                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/50">
-                    {(() => {
-                      const q = excludeSetSearch.trim().toLowerCase();
-                      const filteredEntries = availableSetEntries.filter((entry) => {
-                        if (!q) return true;
-                        return (
-                          entry.name.toLowerCase().includes(q) ||
-                          entry.code.toLowerCase().includes(q)
-                        );
-                      });
-                      const orderedEntries = [...filteredEntries].sort((a, b) => {
-                        const aEx = excludedSetSet.has(a.key) || excludedSetSet.has(a.name.toLowerCase());
-                        const bEx = excludedSetSet.has(b.key) || excludedSetSet.has(b.name.toLowerCase());
-                        if (aEx !== bEx) return aEx ? -1 : 1;
-                        return a.name.localeCompare(b.name);
-                      });
-
-                      if (orderedEntries.length === 0) {
-                        return (
-                          <div className="py-6 px-3 text-center text-xs text-slate-500">
-                            No sets in this binder match &ldquo;{excludeSetSearch.trim()}&rdquo;.
+                    return (
+                      <>
+                        <div className="p-2.5 border-b border-slate-800/80 space-y-2">
+                          <div className="relative">
+                            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              ref={excludeSetInputRef}
+                              type="text"
+                              value={excludeSetSearch}
+                              onChange={(e) => setExcludeSetSearch(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && q && orderedEntries.length > 0) {
+                                  e.preventDefault();
+                                  if (orderedEntries.length === 1) {
+                                    toggleExcludedSet(orderedEntries[0]);
+                                  } else if (unexcludedMatches.length > 0) {
+                                    excludeMatchingSets();
+                                  }
+                                }
+                              }}
+                              placeholder="Search sets (e.g. Unstable, Conspiracy)..."
+                              className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500/70 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                            />
+                            {excludeSetSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setExcludeSetSearch('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                aria-label="Clear set filter search"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
-                        );
-                      }
 
-                      return orderedEntries.map((entry) => {
+                          {q && unexcludedMatches.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={excludeMatchingSets}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-950/70 text-[11px] font-semibold text-rose-200 transition-colors cursor-pointer"
+                            >
+                              <span className="truncate">
+                                Hide {unexcludedMatches.length === 1 ? `"${unexcludedMatches[0].name}"` : `all ${unexcludedMatches.length} matching sets`}
+                              </span>
+                              <span className="text-[10px] font-mono text-rose-300/80 shrink-0">Enter</span>
+                            </button>
+                          )}
+
+                          {unstableAndConspiracyKeys.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={toggleUnstableAndConspiracy}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                                allUnstableAndConspiracyExcluded
+                                  ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80'
+                                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {allUnstableAndConspiracyExcluded
+                                  ? 'Unstable & Conspiracy Hidden'
+                                  : 'Hide Unstable & Conspiracy'}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                                {allUnstableAndConspiracyExcluded ? 'Click to show' : `${unstableAndConspiracyKeys.length} ${unstableAndConspiracyKeys.length === 1 ? 'set' : 'sets'}`}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/50">
+                          {orderedEntries.length === 0 ? (
+                            <div className="py-6 px-3 text-center text-xs text-slate-500">
+                              No sets in this binder match &ldquo;{excludeSetSearch.trim()}&rdquo;.
+                            </div>
+                          ) : (
+                            orderedEntries.map((entry) => {
                         const isExcluded =
                           excludedSetSet.has(entry.key) ||
                           excludedSetSet.has(entry.name.toLowerCase());
@@ -2158,11 +2190,14 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                             <span className="text-[10px] font-mono text-slate-500 tabular-nums shrink-0">
                               {entry.count}
                             </span>
-                          </label>
-                        );
-                      });
-                    })()}
-                  </div>
+                            </label>
+                          );
+                          })
+                        )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   <div className="px-3 py-2 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
                     <span>

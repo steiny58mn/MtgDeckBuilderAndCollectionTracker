@@ -28,10 +28,37 @@ import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
 import { getCardNames } from './utils/cardNameUtils';
 
+function isChunkLoadError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch dynamically imported module') ||
+    msg.includes('importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('loading chunk') ||
+    msg.includes('mime type')
+  );
+}
+
+function reloadOnceForStaleChunk(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const key = 'mtg_chunk_reload_at';
+    const lastReload = Number(sessionStorage.getItem(key) || '0');
+    if (Date.now() - lastReload > 15000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
 function lazyWithRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
-  retries = 3,
-  delayMs = 500
+  retries = 2,
+  delayMs = 400
 ): React.LazyExoticComponent<T> {
   return lazy(async () => {
     let lastError: unknown;
@@ -40,6 +67,10 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
         return await factory();
       } catch (err) {
         lastError = err;
+        // Missing/replaced chunk from a newer deploy will never succeed on the old URL; reload immediately
+        if (isChunkLoadError(err) && reloadOnceForStaleChunk()) {
+          return new Promise<never>(() => {});
+        }
         if (attempt < retries) {
           await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
         }

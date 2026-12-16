@@ -178,7 +178,36 @@ export default {
 
     // 6. Static Asset Serving (Frontend SPA)
     if (env.ASSETS) {
-      return await env.ASSETS.fetch(request);
+      const assetRes = await env.ASSETS.fetch(request);
+      const contentType = assetRes.headers.get('content-type') || '';
+      const isStaticAssetPath =
+        url.pathname.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|json|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|wasm)$/i.test(url.pathname);
+
+      // Never return SPA index.html (text/html) for missing JS/CSS/asset chunks from an older deploy
+      if (isStaticAssetPath && contentType.includes('text/html')) {
+        return new Response('Asset not found (stale deployment chunk)', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...corsHeaders,
+          },
+        });
+      }
+
+      // Ensure index.html is never stale-cached so dynamic chunk hashes always match the active deploy
+      if (contentType.includes('text/html')) {
+        const headers = new Headers(assetRes.headers);
+        headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        return new Response(assetRes.body, {
+          status: assetRes.status,
+          statusText: assetRes.statusText,
+          headers,
+        });
+      }
+
+      return assetRes;
     }
 
     return new Response('Not found', { status: 404 });
