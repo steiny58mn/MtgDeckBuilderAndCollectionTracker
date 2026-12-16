@@ -19,6 +19,7 @@ import {
   getCardEffectiveColors,
   isBasicLandName,
   isCardLand,
+  sortWUBRG,
 } from '../utils/deckUtils';
 import { getTcgplayerMarketPrice } from '../utils/priceUtils';
 import { KNOWN_CONSPIRACY_NAMES, isConspiracyCardName, KNOWN_CARD_TYPES, getKnownCardType, getCanonicalCardName, normalizeCardQuotes, stripCardQuotes } from '../utils/cardNameUtils';
@@ -162,15 +163,14 @@ export function normalizeCard(card: any): DeckCard {
   const manaCost = card.mana_cost || card.manaCost || card.ManaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
   const setName = card.set_name || card.setName || card.SetName || (cachedById ? cachedById.set_name : '') || '';
   const collectorNumber = card.collector_number || card.collectorNumber || card.CollectorNumber || (cachedById ? cachedById.collector_number : '') || '';
+  const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
   const rawColorIdentity = card.color_identity || card.colorIdentity || card.ColorIdentity || cached?.color_identity || [];
   const rawColors = card.colors || card.Colors || cached?.colors || cached?.card_faces?.[0]?.colors || [];
-  const effectiveCols = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, colors: rawColors, color_identity: rawColorIdentity } : card);
-  const colors = (Array.isArray(rawColors) && rawColors.length > 0) ? rawColors : effectiveCols;
-  const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : effectiveCols);
+  const colors = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
+  const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
   const quantity = typeof card.quantity === 'number' ? card.quantity : (typeof card.Quantity === 'number' ? card.Quantity : 1);
   const category = (card.category || card.Category || 'main').toLowerCase();
   const imageUrl = card.imageUrl || card.ImageUrl || cached?.image_uris?.normal || cached?.card_faces?.[0]?.image_uris?.normal;
-  const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
 
   return {
     ...card,
@@ -359,11 +359,11 @@ export function normalizeBinderCard(card: any): CollectionCard {
     typeLine = 'Conspiracy';
   }
   const manaCost = card.mana_cost || card.manaCost || card.ManaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
+  const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
   const rawColorIdentity = card.colorIdentity || card.color_identity || card.ColorIdentity || cached?.color_identity || [];
   const rawColors = card.colors || card.Colors || cached?.colors || cached?.card_faces?.[0]?.colors || [];
-  const effectiveCols = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, colors: rawColors, color_identity: rawColorIdentity } : card);
-  const colors = (Array.isArray(rawColors) && rawColors.length > 0) ? rawColors : effectiveCols;
-  const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : effectiveCols);
+  const colors = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
+  const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
 
   let imageUrl = card.imageUrl || card.ImageUrl;
   if (!imageUrl && scryfallId && uuidRegex.test(scryfallId)) {
@@ -371,7 +371,6 @@ export function normalizeBinderCard(card: any): CollectionCard {
   } else if (!imageUrl && cachedById) {
     imageUrl = cachedById.image_uris?.normal || cachedById.card_faces?.[0]?.image_uris?.normal || '';
   }
-  const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
 
   return {
     ...card,
@@ -486,18 +485,16 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         }
         const manaCost = matched.mana_cost || matched.card_faces?.[0]?.mana_cost || c.mana_cost || c.manaCost || '';
         const img = matched.image_uris?.normal || matched.card_faces?.[0]?.image_uris?.normal || c.imageUrl;
-        const colors = (Array.isArray(matched.colors) && matched.colors.length > 0)
-          ? matched.colors
-          : (Array.isArray(matched.card_faces?.[0]?.colors) && matched.card_faces[0].colors.length > 0)
-            ? matched.card_faces[0].colors
-            : getCardEffectiveColors(matched);
+        const colors = getCardEffectiveColors(matched);
         const colorIdentity = (Array.isArray(matched.color_identity) && matched.color_identity.length > 0)
           ? matched.color_identity
           : (c.color_identity || []);
         const isGc = isCardGamechanger(matched);
 
         const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
-        const colorMismatch = (!c.colors || c.colors.length === 0) && colors.length > 0;
+        const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
+        const matchedColsNorm = sortWUBRG(colors).join(',');
+        const colorMismatch = existingColsNorm !== matchedColsNorm;
         const manaMismatch = (!c.mana_cost || !c.manaCost) && Boolean(manaCost);
         const gcMismatch = isCardGamechanger(c) !== isGc;
         const oracleMismatch = !c.oracle_text && Boolean(matched.oracle_text || matched.card_faces?.[0]?.oracle_text);
@@ -515,7 +512,7 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
             oracle_text: matched.oracle_text || matched.card_faces?.[0]?.oracle_text || c.oracle_text,
             cmc: matched.cmc ?? c.cmc ?? 0,
             imageUrl: img || c.imageUrl,
-            colors: colors.length > 0 ? colors : (c.colors || []),
+            colors,
             color_identity: colorIdentity,
             colorIdentity: colorIdentity,
             rarity: matched.rarity || c.rarity || 'common',
@@ -651,18 +648,16 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
             typeLine = 'Conspiracy';
           }
           const manaCost = matched.mana_cost || matched.card_faces?.[0]?.mana_cost || c.mana_cost || c.manaCost || '';
-          const colors = (Array.isArray(matched.colors) && matched.colors.length > 0)
-            ? matched.colors
-            : (Array.isArray(matched.card_faces?.[0]?.colors) && matched.card_faces[0].colors.length > 0)
-              ? matched.card_faces[0].colors
-              : getCardEffectiveColors(matched);
+          const colors = getCardEffectiveColors(matched);
           const colorIdentity = (Array.isArray(matched.color_identity) && matched.color_identity.length > 0)
             ? matched.color_identity
             : (c.color_identity || []);
           const isGc = isCardGamechanger(matched);
 
           const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
-          const colorMismatch = (!c.colors || c.colors.length === 0) && colors.length > 0;
+          const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
+          const matchedColsNorm = sortWUBRG(colors).join(',');
+          const colorMismatch = existingColsNorm !== matchedColsNorm;
           const manaMismatch = (!c.mana_cost || !c.manaCost) && Boolean(manaCost);
           const oracleMismatch = !c.oracle_text && Boolean(matched.oracle_text || matched.card_faces?.[0]?.oracle_text);
           const rarityMismatch = Boolean(matched.rarity && c.rarity !== matched.rarity);
@@ -681,7 +676,7 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
               oracle_text: matched.oracle_text || matched.card_faces?.[0]?.oracle_text || c.oracle_text,
               oracleText: matched.oracle_text || matched.card_faces?.[0]?.oracle_text || c.oracle_text,
               cmc: matched.cmc ?? c.cmc ?? 0,
-              colors: colors.length > 0 ? colors : (c.colors || []),
+              colors,
               color_identity: colorIdentity,
               colorIdentity: colorIdentity,
               isGamechanger: isGc,
@@ -3549,7 +3544,7 @@ export class DeckService {
     if (hasCoreMetadata) {
       const typeLine = card.type_line || card.typeLine || '';
       const manaCost = card.mana_cost || card.manaCost || '';
-      const colors = card.colors || [];
+      const colors = getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost });
       const colorIdentity = (card.color_identity && card.color_identity.length > 0)
         ? card.color_identity
         : (card.colorIdentity || colors);
@@ -3575,8 +3570,9 @@ export class DeckService {
 
       const typeLine = card.type_line || card.typeLine || cached?.type_line || (isBasic ? 'Basic Land' : '');
       const manaCost = card.mana_cost || card.manaCost || cached?.mana_cost || '';
+      const oracleText = card.oracle_text || cached?.oracle_text || card.oracleText || '';
       const rawColors = (card.colors && card.colors.length > 0) ? card.colors : (cached?.colors || []);
-      const colors = rawColors.length > 0 ? rawColors : getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost });
+      const colors = getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors });
       const colorIdentity = (card.color_identity && card.color_identity.length > 0) ? card.color_identity : (cached?.color_identity || colors);
 
       safeCard = {
@@ -3589,8 +3585,8 @@ export class DeckService {
         color_identity: colorIdentity,
         colorIdentity,
         cmc: card.cmc ?? cached?.cmc ?? 0,
-        oracle_text: card.oracle_text || cached?.oracle_text || card.oracleText || '',
-        oracleText: card.oracle_text || cached?.oracle_text || card.oracleText || '',
+        oracle_text: oracleText,
+        oracleText: oracleText,
       };
     }
 

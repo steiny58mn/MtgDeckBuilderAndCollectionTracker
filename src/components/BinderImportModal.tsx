@@ -151,11 +151,7 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
           const isTypeValid = rawType && !isInvalidCardType(rawType);
           const typeLine = isConspiracy ? 'Conspiracy' : (isTypeValid ? rawType : (knownType || getCardFrontTypeLine({ name: c.name }) || rawType));
           const manaCost = matched.mana_cost || matched.card_faces?.[0]?.mana_cost || c.mana_cost || '';
-          const colors = (Array.isArray(matched.colors) && matched.colors.length > 0)
-            ? matched.colors
-            : (Array.isArray(matched.card_faces?.[0]?.colors) && matched.card_faces[0].colors.length > 0)
-              ? matched.card_faces[0].colors
-              : getCardEffectiveColors(matched);
+          const colors = getCardEffectiveColors(matched);
           const colorIdentity = (Array.isArray(matched.color_identity) && matched.color_identity.length > 0)
             ? matched.color_identity
             : (c.color_identity || []);

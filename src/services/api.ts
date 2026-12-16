@@ -30,17 +30,25 @@ export function getFrostpointBaseUrl(): string {
 export function normalizeFrostpointCard(c: any): ScryfallCard {
   if (!c) return c;
 
+  const rawOracle = c.oracle_text || c.card_faces?.[0]?.oracle_text || '';
+  const hasDevoid =
+    (Array.isArray(c.keywords) && c.keywords.some((k: string) => String(k).toLowerCase() === 'devoid')) ||
+    /^devoid\b/im.test(rawOracle) ||
+    /\bdevoid\s*\(/i.test(rawOracle);
+
   // Normalization for colors: can be "B", ["B"], or empty
   let colors: string[] | undefined = undefined;
-  if (Array.isArray(c.colors) && c.colors.length > 0) {
+  if (hasDevoid) {
+    colors = [];
+  } else if (Array.isArray(c.colors) && c.colors.length > 0) {
     colors = c.colors;
   } else if (typeof c.colors === 'string' && c.colors.trim() !== '') {
     colors = c.colors.split('').filter((ch: string) => /[WUBRG]/i.test(ch));
   } else if (Array.isArray(c.card_faces?.[0]?.colors) && c.card_faces[0].colors.length > 0) {
     colors = c.card_faces[0].colors;
   }
-  // If still empty or undefined, check front face mana cost or top level mana cost pips
-  if (!colors || colors.length === 0) {
+  // If still empty or undefined (and not Devoid), check front face mana cost or top level mana cost pips
+  if (!hasDevoid && (!colors || colors.length === 0)) {
     const costForColors = c.card_faces?.[0]?.mana_cost || c.mana_cost || '';
     if (costForColors) {
       const pips = costForColors.match(/[WUBRG]/gi);
@@ -48,6 +56,9 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
         colors = Array.from(new Set(pips.map((p) => p.toUpperCase())));
       }
     }
+  }
+  if (!colors && Array.isArray(c.colors)) {
+    colors = [];
   }
 
   // Normalization for color_identity:

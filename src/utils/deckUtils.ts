@@ -977,13 +977,25 @@ export function isCardLand(card?: {
  */
 export function getCardEffectiveColors(card: {
   name?: string;
+  scryfallId?: string;
+  id?: string;
   colors?: string[];
-  card_faces?: Array<{ colors?: string[]; mana_cost?: string; type_line?: string; color_indicator?: string[] }>;
+  card_faces?: Array<{
+    colors?: string[];
+    mana_cost?: string;
+    type_line?: string;
+    color_indicator?: string[];
+    oracle_text?: string;
+  }>;
   mana_cost?: string;
+  manaCost?: string;
   type_line?: string;
   typeLine?: string;
   color_identity?: string[];
+  color_indicator?: string[];
   oracle_text?: string;
+  oracleText?: string;
+  keywords?: string[];
 }): string[] {
   if (!card) return [];
 
@@ -992,9 +1004,48 @@ export function getCardEffectiveColors(card: {
     return [];
   }
 
+  // Look up authoritative cached Scryfall data if available (ignoring self)
+  let cached: any = null;
+  if (cardCacheLookup) {
+    const rawId = card.scryfallId || card.id || '';
+    const cardName = card.name || '';
+    const canonical = cardName ? getCanonicalCardName(cardName) : '';
+    const cleanFront = cardName ? cardName.split(/\s*\/\/\s*/)[0].trim() : '';
+    const hit =
+      (rawId ? cardCacheLookup(rawId) : null) ||
+      (cardName ? cardCacheLookup(cardName) : null) ||
+      (cleanFront ? cardCacheLookup(cleanFront) : null) ||
+      (canonical ? cardCacheLookup(canonical) : null);
+    if (hit && hit !== card) {
+      cached = hit;
+    }
+  }
+
+  const oracleText =
+    card.oracle_text ||
+    card.oracleText ||
+    card.card_faces?.[0]?.oracle_text ||
+    cached?.oracle_text ||
+    cached?.card_faces?.[0]?.oracle_text ||
+    '';
+  const keywords = card.keywords || cached?.keywords || [];
+  const hasDevoid =
+    (Array.isArray(keywords) && keywords.some((k) => String(k).toLowerCase() === 'devoid')) ||
+    /^devoid\b/im.test(oracleText) ||
+    /\bdevoid\s*\(/i.test(oracleText);
+  if (hasDevoid) {
+    return [];
+  }
+
   // 1. Dual-faced cards: strictly check front face first
-  if (Array.isArray(card.card_faces) && card.card_faces.length > 0) {
-    const front = card.card_faces[0];
+  const faces =
+    Array.isArray(card.card_faces) && card.card_faces.length > 0
+      ? card.card_faces
+      : Array.isArray(cached?.card_faces) && cached.card_faces.length > 0
+        ? cached.card_faces
+        : null;
+  if (faces && faces.length > 0) {
+    const front = faces[0];
     if (Array.isArray(front.colors) && front.colors.length > 0) {
       return sortWUBRG(front.colors);
     }
@@ -1007,36 +1058,79 @@ export function getCardEffectiveColors(card: {
         return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
       }
     }
-    const frontType = (front.type_line || '').toLowerCase();
-    const isFrontLand = frontType.includes('land') || (card.name && isBasicLandName(card.name));
-    const isFrontArtifact = frontType.includes('artifact');
-    if (isFrontLand || isFrontArtifact) {
+    const frontFaceType = (front.type_line || '').toLowerCase();
+    const isFrontLand = frontFaceType.includes('land') || (card.name && isBasicLandName(card.name));
+    const isFrontArtifact = frontFaceType.includes('artifact');
+    if (isFrontLand || isFrontArtifact || Array.isArray(front.colors)) {
       return [];
     }
   }
 
-  // 2. Explicit top-level colors array if non-empty
-  if (Array.isArray(card.colors) && card.colors.length > 0) {
-    return sortWUBRG(card.colors);
+  // Cards whose rules text grants all colors (e.g., Transguild Courier, Sphinx of the Guildpact, Fallaji Wayfarer)
+  if (/\bis all colors\b/i.test(oracleText)) {
+    return ['W', 'U', 'B', 'R', 'G'];
   }
 
-  // 3. Parse mana_cost on top level (only front face if dual-faced // format)
-  let manaCostToParse = card.mana_cost || '';
+  // Explicit color indicator (e.g., Pacts, Rograkh, Ancestral Vision)
+  const colorIndicator = card.color_indicator || cached?.color_indicator;
+  if (Array.isArray(colorIndicator) && colorIndicator.length > 0) {
+    return sortWUBRG(colorIndicator);
+  }
+
+  // 2. Parse front-face / top-level mana_cost pips
+  let manaCostToParse =
+    card.mana_cost || card.manaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
   if (manaCostToParse.includes('//')) {
     manaCostToParse = manaCostToParse.split('//')[0];
   }
-  if (manaCostToParse) {
-    const pips = manaCostToParse.match(/[WUBRG]/gi);
-    if (pips && pips.length > 0) {
-      return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
-    }
-  }
+  const manaPips = manaCostToParse ? manaCostToParse.match(/[WUBRG]/gi) || [] : [];
+  const uniqueManaPips =
+    manaPips.length > 0
+      ? sortWUBRG(Array.from(new Set(manaPips.map((p) => p.toUpperCase()))))
+      : [];
 
-  // 4. If card has color_identity and front face is NOT a land or artifact
   const frontType = getCardFrontTypeLine(card);
   const isArtifact = frontType.includes('artifact');
-  if (!isArtifact && Array.isArray(card.color_identity) && card.color_identity.length > 0) {
-    return sortWUBRG(card.color_identity);
+  const trimmedMana = manaCostToParse.trim();
+  const hasNonZeroColorlessCost =
+    uniqueManaPips.length === 0 &&
+    Boolean(trimmedMana) &&
+    trimmedMana !== '{0}' &&
+    trimmedMana !== '0';
+
+  // Authoritative cache check for cards with no colored mana pips (e.g. Memnarch, Golos)
+  if (cached && uniqueManaPips.length === 0) {
+    const cachedColors = Array.isArray(cached.colors) ? cached.colors : [];
+    if (cachedColors.length === 0) {
+      return [];
+    }
+    return sortWUBRG(cachedColors);
+  }
+
+  // Artifacts or cards with non-zero colorless mana costs and no colored pips (not "all colors"/indicator)
+  // are colorless regardless of any stale colors polluted from color_identity.
+  if ((isArtifact || hasNonZeroColorlessCost) && uniqueManaPips.length === 0) {
+    return [];
+  }
+
+  // 3. Explicit top-level colors array (prefer cached/mana pips if colors was polluted by color_identity)
+  if (Array.isArray(card.colors) && card.colors.length > 0) {
+    if (cached && Array.isArray(cached.colors) && cached.colors.length > 0) {
+      return sortWUBRG(cached.colors);
+    }
+    if (uniqueManaPips.length > 0) {
+      const colId = Array.isArray(card.color_identity) ? sortWUBRG(card.color_identity) : [];
+      const cardCols = sortWUBRG(card.colors);
+      if (colId.length > uniqueManaPips.length && cardCols.join(',') === colId.join(',')) {
+        return uniqueManaPips;
+      }
+    }
+    return sortWUBRG(card.colors);
+  }
+
+  // 4. Fallback to mana_cost pips (never color_identity)
+  if (uniqueManaPips.length > 0) {
+    return uniqueManaPips;
   }
 
   return [];
