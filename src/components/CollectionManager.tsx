@@ -2371,20 +2371,6 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                               ? 'bg-emerald-950/60 ring-2 ring-inset ring-emerald-400/90'
                               : 'hover:bg-slate-800/60'
                           }`}
-                          onMouseEnter={(e) => {
-                            if ((e.target as HTMLElement | null)?.closest?.('[data-no-card-preview="true"]')) {
-                              onImageClearPreview();
-                              return;
-                            }
-                            onImageMouseEnter(e, cardHoverInfo);
-                          }}
-                          onMouseMove={(e) => {
-                            if ((e.target as HTMLElement | null)?.closest?.('[data-no-card-preview="true"]')) {
-                              onImageClearPreview();
-                              return;
-                            }
-                            onImageMouseMove(e);
-                          }}
                           onMouseLeave={() => {
                             onImageMouseLeave();
                             setHoveredDeckList(null);
@@ -2436,6 +2422,9 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                 <div className="flex flex-col min-w-0">
                                   <div className="inline-flex items-center gap-1.5 max-w-full">
                                     <span
+                                      onMouseEnter={(e) => onImageMouseEnter(e, cardHoverInfo)}
+                                      onMouseMove={onImageMouseMove}
+                                      onMouseLeave={onImageMouseLeave}
                                       className={`font-bold text-sm transition-colors truncate ${
                                         card.isFoil
                                           ? 'text-fuchsia-200 group-hover/row:text-amber-200'
@@ -2492,7 +2481,10 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                   </div>
                                   {names.hasAlternateName && names.subtitle && (
                                     <span
-                                      className="text-xs text-slate-400 italic truncate"
+                                      onMouseEnter={(e) => onImageMouseEnter(e, cardHoverInfo)}
+                                      onMouseMove={onImageMouseMove}
+                                      onMouseLeave={onImageMouseLeave}
+                                      className="text-xs text-slate-400 italic truncate self-start"
                                       title={`Official Oracle name: ${names.oracleName}`}
                                     >
                                       {names.subtitle}
@@ -2528,10 +2520,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                           {/* 4. Decks (shown once on the first printing row for each card name) */}
                           <td
                             className="py-2.5 px-3 max-w-[270px]"
-                            data-no-card-preview={hasDeckUsage ? 'true' : undefined}
                             onMouseEnter={(e) => {
                               if (!hasDeckUsage || !deckUsage) return;
-                              onImageClearPreview();
                               setHoveredDeckList({
                                 cardName: getCardNames(card).actualName,
                                 decks: deckUsage.decks,
@@ -2541,7 +2531,6 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                             }}
                             onMouseMove={(e) => {
                               if (!hasDeckUsage || !deckUsage) return;
-                              onImageClearPreview();
                               setHoveredDeckList((prev) =>
                                 prev
                                   ? { ...prev, x: e.clientX, y: e.clientY }
@@ -2553,13 +2542,9 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                     }
                               );
                             }}
-                            onMouseLeave={(e) => {
+                            onMouseLeave={() => {
                               if (!hasDeckUsage) return;
                               setHoveredDeckList(null);
-                              const related = e.relatedTarget;
-                              if (related instanceof Node && e.currentTarget.closest('tr')?.contains(related)) {
-                                onImageMouseEnter(e, cardHoverInfo);
-                              }
                             }}
                           >
                             {(() => {

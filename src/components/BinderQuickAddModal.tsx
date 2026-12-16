@@ -316,7 +316,21 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     if (isOpen) {
       setSessionAddedCount(0);
       setLastAddedName(null);
-      setTimeout(() => inputRef.current?.focus(), 40);
+      const timer = setTimeout(() => {
+        const input = inputRef.current;
+        if (input) {
+          input.focus();
+          if (input.value) {
+            input.select();
+            requestAnimationFrame(() => {
+              if (inputRef.current && document.activeElement === inputRef.current && inputRef.current.value) {
+                inputRef.current.select();
+              }
+            });
+          }
+        }
+      }, 40);
+      return () => clearTimeout(timer);
     } else {
       abortRef.current?.abort();
       onImageClearPreview();
