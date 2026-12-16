@@ -987,6 +987,11 @@ export function getCardEffectiveColors(card: {
 }): string[] {
   if (!card) return [];
 
+  // Lands (including basic lands and land-front MDFCs) are colorless in MTG gameplay
+  if (isCardLand(card)) {
+    return [];
+  }
+
   // 1. Dual-faced cards: strictly check front face first
   if (Array.isArray(card.card_faces) && card.card_faces.length > 0) {
     const front = card.card_faces[0];
@@ -1029,20 +1034,9 @@ export function getCardEffectiveColors(card: {
 
   // 4. If card has color_identity and front face is NOT a land or artifact
   const frontType = getCardFrontTypeLine(card);
-  const isLand = isCardLand(card);
   const isArtifact = frontType.includes('artifact');
-  if (!isLand && !isArtifact && Array.isArray(card.color_identity) && card.color_identity.length > 0) {
+  if (!isArtifact && Array.isArray(card.color_identity) && card.color_identity.length > 0) {
     return sortWUBRG(card.color_identity);
-  }
-
-  // 5. Basic land name fallback
-  if (card.name && isBasicLandName(card.name)) {
-    const clean = card.name.toLowerCase().trim();
-    if (clean.includes('plains')) return ['W'];
-    if (clean.includes('island')) return ['U'];
-    if (clean.includes('swamp')) return ['B'];
-    if (clean.includes('mountain')) return ['R'];
-    if (clean.includes('forest')) return ['G'];
   }
 
   return [];

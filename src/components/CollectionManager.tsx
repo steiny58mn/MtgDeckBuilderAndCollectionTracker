@@ -47,7 +47,7 @@ import { getCardNames, getCanonicalCardName, normalizeCardQuotes } from '../util
 import { DeckService } from '../services/deckService';
 import { handleCardImageError, getCardFromLocalCache } from '../services/api';
 import { scrollToTop } from '../utils/scrollUtils';
-import { getCardColorCategoryRank, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage } from '../utils/deckUtils';
+import { getCardColorCategoryRank, getCardColorGroup, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
 import { combineCollectionCards } from '../utils/cardUtils';
 import { ScrollToTopButton } from './ScrollToTopButton';
@@ -286,6 +286,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       setLower: string;
       notesLower: string;
       colors: string[];
+      colorGroup: 'W' | 'U' | 'B' | 'R' | 'G' | 'multi' | 'colorless' | 'land';
     }>();
     for (const c of binderFilteredCollection) {
       const names = getCardNames(c);
@@ -302,6 +303,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         setLower: (c.setName || c.set || '').toLowerCase(),
         notesLower: (c.notes || '').toLowerCase(),
         colors: uniqueColors,
+        colorGroup: getCardColorGroup(c as any),
       });
     }
     return map;
@@ -488,11 +490,13 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       if (selectedRarity !== 'all' && item.rarity !== selectedRarity) return false;
       if (selectedSet !== 'all' && item.setName !== selectedSet && item.set !== selectedSet) return false;
       if (selectedColor !== 'all' && idx) {
-        if (selectedColor === 'colorless') {
-          if (idx.colors.length > 0) return false;
+        if (selectedColor === 'land') {
+          if (idx.colorGroup !== 'land') return false;
+        } else if (selectedColor === 'colorless') {
+          if (idx.colorGroup !== 'colorless') return false;
         } else if (selectedColor === 'multicolor') {
-          if (idx.colors.length <= 1) return false;
-        } else if (idx.colors.length !== 1 || idx.colors[0] !== selectedColor) {
+          if (idx.colorGroup !== 'multi') return false;
+        } else if (idx.colorGroup !== selectedColor) {
           return false;
         }
       }
@@ -1432,7 +1436,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               onChange={(e) => updateColor(e.target.value)}
               className="bg-slate-950 border border-slate-800 rounded-lg px-2 sm:px-2.5 py-1.5 text-slate-300 focus:outline-none shrink-0"
               aria-label="Filter by exact color"
-              title="Filter by exact color (e.g., White shows mono-White cards only)"
+              title="Filter by exact color or Lands (e.g., White shows mono-White non-land cards only)"
             >
               <option value="all">All Colors</option>
               <option value="W">White</option>
@@ -1442,6 +1446,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               <option value="G">Green</option>
               <option value="multicolor">Multicolor</option>
               <option value="colorless">Colorless</option>
+              <option value="land">Lands</option>
             </select>
 
             {/* Sort */}
@@ -2140,8 +2145,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                             onMouseLeave={(e) => {
                               if (!hasDeckUsage) return;
                               setHoveredDeckList(null);
-                              const related = e.relatedTarget as Node | null;
-                              if (related && e.currentTarget.closest('tr')?.contains(related)) {
+                              const related = e.relatedTarget;
+                              if (related instanceof Node && e.currentTarget.closest('tr')?.contains(related)) {
                                 onImageMouseEnter(e, cardHoverInfo);
                               }
                             }}
