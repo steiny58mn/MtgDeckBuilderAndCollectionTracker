@@ -7,9 +7,7 @@ import {
   Sparkles,
   Check,
   Loader2,
-  Layers,
-  ChevronDown,
-  ChevronUp,
+  Bookmark,
   ExternalLink,
   ArrowRight,
 } from 'lucide-react';
@@ -17,8 +15,8 @@ import { CollectionCard, ScryfallCard } from '../types/mtg';
 import {
   searchCards,
   getAutocomplete,
-  fetchCardPrints,
   getCardImageUrl,
+  getCardBackImageUrl,
   handleCardImageError,
 } from '../services/api';
 import { getCardNames } from '../utils/cardNameUtils';
@@ -26,6 +24,7 @@ import { cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
 import { getTcgplayerMarketPrice } from '../utils/priceUtils';
 import { isSameCardPrinting } from '../utils/cardUtils';
 import { SetIcon } from './SetIcon';
+import { useImageHoverPreview, ImageHoverPopup } from './ImageHoverPopup';
 
 export interface AddedBinderCardTarget {
   scryfallId: string;
@@ -40,297 +39,239 @@ interface BinderQuickAddModalProps {
   binderName: string;
   existingCards: CollectionCard[];
   onClose: () => void;
-  onAddCard: (card: ScryfallCard, isFoil: boolean, quantity: number) => Promise<void> | void;
+  onAddCard: (card: ScryfallCard, isFoil: boolean, quantity?: number) => Promise<void> | void;
+  onRemoveCard?: (card: ScryfallCard, isFoil: boolean, quantity?: number) => Promise<void> | void;
   onCardAdded?: (target: AddedBinderCardTarget) => void;
   onViewAddedInBinder?: () => void;
   onOpenFullSearch?: () => void;
 }
 
-interface QuickAddRowProps {
+interface QuickAddPrintingRowProps {
   card: ScryfallCard;
+  binderName: string;
   existingCards: CollectionCard[];
-  onAdd: (card: ScryfallCard, isFoil: boolean, qty: number) => Promise<void>;
+  onAdd: (card: ScryfallCard, isFoil: boolean) => Promise<void>;
+  onRemove?: (card: ScryfallCard, isFoil: boolean) => Promise<void>;
+  onHoverEnter: (e: React.MouseEvent, card: ScryfallCard) => void;
+  onHoverMove: (e: React.MouseEvent) => void;
+  onHoverLeave: () => void;
 }
 
-const QuickAddResultRow: React.FC<QuickAddRowProps> = ({
-  card: initialCard,
+const QuickAddPrintingRow: React.FC<QuickAddPrintingRowProps> = ({
+  card,
+  binderName,
   existingCards,
   onAdd,
+  onRemove,
+  onHoverEnter,
+  onHoverMove,
+  onHoverLeave,
 }) => {
-  const [selectedCard, setSelectedCard] = useState<ScryfallCard>(initialCard);
-  const [quantity, setQuantity] = useState(1);
-  const [isFoil, setIsFoil] = useState<boolean>(() => {
-    const canNon = cardCanBeNonfoil(initialCard);
-    const canFoil = cardCanBeFoil(initialCard);
-    return !canNon && canFoil;
-  });
-  const [isAdding, setIsAdding] = useState(false);
-  const [justAdded, setJustAdded] = useState(false);
+  const [busyKey, setBusyKey] = useState<'reg-add' | 'reg-sub' | 'foil-add' | 'foil-sub' | null>(null);
 
-  const [showPrints, setShowPrints] = useState(false);
-  const [prints, setPrints] = useState<ScryfallCard[] | null>(null);
-  const [loadingPrints, setLoadingPrints] = useState(false);
-
-  useEffect(() => {
-    setSelectedCard(initialCard);
-    const canNon = cardCanBeNonfoil(initialCard);
-    const canFoil = cardCanBeFoil(initialCard);
-    setIsFoil(!canNon && canFoil);
-    setShowPrints(false);
-    setPrints(null);
-  }, [initialCard.id]);
-
-  const canFoil = cardCanBeFoil(selectedCard);
-  const canNonfoil = cardCanBeNonfoil(selectedCard);
-
-  useEffect(() => {
-    if (isFoil && !canFoil && canNonfoil) {
-      setIsFoil(false);
-    } else if (!isFoil && !canNonfoil && canFoil) {
-      setIsFoil(true);
-    }
-  }, [selectedCard.id, canFoil, canNonfoil, isFoil]);
-
-  const inBinderCount = useMemo(() => {
-    return existingCards.reduce((sum, c) => {
-      if (Boolean(c.isFoil) === Boolean(isFoil) && isSameCardPrinting(c, selectedCard)) {
-        return sum + (c.quantity || 1);
-      }
-      return sum;
-    }, 0);
-  }, [existingCards, selectedCard, isFoil]);
-
-  const names = getCardNames(selectedCard);
-  const unitPrice = getTcgplayerMarketPrice(selectedCard, isFoil);
-  const setCode = (selectedCard.set || '').toUpperCase();
-  const collNum = selectedCard.collector_number || '';
-  const imgUrl = getCardImageUrl(selectedCard, 'small') || getCardImageUrl(selectedCard, 'normal');
-
-  const handleTogglePrints = async () => {
-    if (showPrints) {
-      setShowPrints(false);
-      return;
-    }
-    setShowPrints(true);
-    if (!prints) {
-      setLoadingPrints(true);
-      try {
-        const fetched = await fetchCardPrints(names.oracleName || selectedCard.name);
-        setPrints(fetched.length > 0 ? fetched : [selectedCard]);
-      } catch {
-        setPrints([selectedCard]);
-      } finally {
-        setLoadingPrints(false);
+  const { binderNormal, binderFoil } = useMemo(() => {
+    let normal = 0;
+    let foil = 0;
+    for (const c of existingCards) {
+      if (isSameCardPrinting(c, card)) {
+        if (c.isFoil) {
+          foil += c.quantity || 1;
+        } else {
+          normal += c.quantity || 1;
+        }
       }
     }
-  };
+    return { binderNormal: normal, binderFoil: foil };
+  }, [existingCards, card]);
 
-  const handleAddClick = async () => {
-    if (isAdding) return;
-    setIsAdding(true);
+  const canFoil = cardCanBeFoil(card);
+  const canNonfoil = cardCanBeNonfoil(card);
+  const isEtched = Boolean(
+    card.finishes?.includes('etched') ||
+      card.frame_effects?.includes('etched') ||
+      card.promo_types?.includes('etched')
+  );
+  const foilLabel = isEtched && !card.foil && !card.finishes?.includes('foil') ? 'Etched' : 'Foil';
+
+  const names = getCardNames(card);
+  const regularPrice = getTcgplayerMarketPrice(card, false);
+  const foilPrice = getTcgplayerMarketPrice(card, true, isEtched);
+  const setCode = (card.set || '').toUpperCase();
+  const collNum = card.collector_number || (card as any).collectorNumber || '';
+  const imgUrl = getCardImageUrl(card, 'small') || getCardImageUrl(card, 'normal');
+
+  const runAction = async (
+    key: 'reg-add' | 'reg-sub' | 'foil-add' | 'foil-sub',
+    fn: () => Promise<void>
+  ) => {
+    if (busyKey) return;
+    setBusyKey(key);
     try {
-      await onAdd(selectedCard, isFoil, quantity);
-      setJustAdded(true);
-      setQuantity(1);
-      setTimeout(() => setJustAdded(false), 1600);
+      await fn();
     } finally {
-      setIsAdding(false);
+      setBusyKey(null);
     }
   };
 
   return (
-    <div className="rounded-xl bg-slate-950/80 border border-slate-800/90 hover:border-slate-700 transition-colors overflow-hidden">
-      <div className="p-3 flex flex-col sm:flex-row sm:items-center gap-3">
-        {/* Card Thumb & Identity */}
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div className="w-11 h-15 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden shrink-0">
-            <img
-              src={imgUrl}
-              alt={names.actualName}
-              className="w-full h-full object-cover"
-              referrerPolicy="no-referrer"
-              onError={(e) => handleCardImageError(e, selectedCard)}
-            />
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h4 className="text-sm font-bold text-slate-100 truncate">
-                {names.actualName}
-              </h4>
-              {inBinderCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-700/60 text-emerald-300 text-[10px] font-bold font-mono shrink-0">
-                  In binder: {inBinderCount}×
-                </span>
-              )}
-            </div>
-            {names.hasAlternateName && names.subtitle && (
-              <p className="text-[11px] text-slate-400 italic truncate">
-                {names.subtitle}
-              </p>
-            )}
-            <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400">
-              <span className="inline-flex items-center gap-1 font-mono uppercase text-[11px] text-slate-300">
-                <SetIcon
-                  setCode={setCode}
-                  setName={selectedCard.set_name}
-                  rarity={selectedCard.rarity}
-                  className="w-3.5 h-3.5"
-                />
-                <span>{setCode}{collNum ? ` #${collNum}` : ''}</span>
-              </span>
-              {selectedCard.set_name && (
-                <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
-                  {selectedCard.set_name}
-                </span>
-              )}
-              <span className="text-slate-600">·</span>
-              <span className="font-mono text-[11px] text-emerald-400 font-semibold">
-                {unitPrice > 0 ? `$${unitPrice.toFixed(2)}` : 'No price'}
-              </span>
-              <button
-                type="button"
-                onClick={handleTogglePrints}
-                className="inline-flex items-center gap-0.5 text-[11px] text-violet-300 hover:text-violet-200 font-semibold cursor-pointer ml-1"
-              >
-                <Layers className="w-3 h-3" />
-                <span>Printings</span>
-                {showPrints ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-              </button>
-            </div>
-          </div>
+    <div className="rounded-xl bg-slate-950/80 border border-slate-800/90 hover:border-slate-700 transition-colors p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+      {/* Card Thumbnail & Printing Details */}
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div
+          className="w-12 h-17 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden shrink-0 cursor-pointer"
+          onMouseEnter={(e) => onHoverEnter(e, card)}
+          onMouseMove={onHoverMove}
+          onMouseLeave={onHoverLeave}
+        >
+          <img
+            src={imgUrl}
+            alt={names.actualName}
+            loading="lazy"
+            className="w-full h-full object-cover"
+            referrerPolicy="no-referrer"
+            onError={(e) => handleCardImageError(e, card)}
+          />
         </div>
 
-        {/* Controls: Finish, Quantity, Add */}
-        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-800/70">
-          {/* Foil Toggle */}
-          <button
-            type="button"
-            disabled={(!canFoil && !isFoil) || (!canNonfoil && isFoil)}
-            onClick={() => setIsFoil((prev) => !prev)}
-            title={
-              !canFoil
-                ? 'Not available in foil'
-                : !canNonfoil
-                  ? 'Only available in foil'
-                  : isFoil
-                    ? 'Switch to Regular'
-                    : 'Switch to Foil'
-            }
-            className={`px-2 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border transition-colors ${
-              (!canFoil && !isFoil) || (!canNonfoil && isFoil)
-                ? 'opacity-50 cursor-not-allowed bg-slate-900 border-slate-800 text-slate-500'
-                : isFoil
-                  ? 'bg-fuchsia-950/90 border-amber-500/70 text-fuchsia-200 hover:bg-fuchsia-900 cursor-pointer'
-                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer'
-            }`}
-          >
-            <Sparkles className={`w-3.5 h-3.5 ${isFoil ? 'text-amber-300' : 'text-slate-500'}`} />
-            <span>{isFoil ? 'Foil' : 'Reg'}</span>
-          </button>
-
-          {/* Quantity Stepper */}
-          <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-              disabled={quantity <= 1}
-              className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              aria-label="Decrease add quantity"
-            >
-              <Minus className="w-3 h-3" />
-            </button>
-            <span className="w-7 text-center text-xs font-bold font-mono text-white tabular-nums">
-              {quantity}
-            </span>
-            <button
-              type="button"
-              onClick={() => setQuantity((q) => Math.min(99, q + 1))}
-              className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 cursor-pointer"
-              aria-label="Increase add quantity"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
-
-          {/* Add Button */}
-          <button
-            type="button"
-            onClick={handleAddClick}
-            disabled={isAdding}
-            className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer min-w-[84px] ${
-              justAdded
-                ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/30'
-                : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-900/30 active:scale-95'
-            }`}
-          >
-            {isAdding ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : justAdded ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Added</span>
-              </>
-            ) : (
-              <>
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h4 className="text-sm font-bold text-slate-100 truncate">
+              {names.actualName}
+            </h4>
+            {card.rarity && (
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 bg-slate-900 border border-slate-800 px-1.5 py-0.5 rounded">
+                {card.rarity}
+              </span>
             )}
-          </button>
+          </div>
+          {names.hasAlternateName && names.subtitle && (
+            <p className="text-[11px] text-slate-400 italic truncate">
+              {names.subtitle}
+            </p>
+          )}
+          <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400">
+            <span className="inline-flex items-center gap-1 font-mono uppercase text-[11px] text-slate-200 font-semibold">
+              <SetIcon
+                setCode={setCode}
+                setName={card.set_name}
+                rarity={card.rarity}
+                className="w-3.5 h-3.5"
+              />
+              <span>{setCode}{collNum ? ` #${collNum}` : ''}</span>
+            </span>
+            {card.set_name && (
+              <span className="text-[11px] text-slate-500 truncate max-w-[180px]">
+                {card.set_name}
+              </span>
+            )}
+            <span className="text-slate-700">·</span>
+            <span className="font-mono text-[11px] text-emerald-400 font-semibold tabular-nums">
+              {regularPrice > 0 ? `$${regularPrice.toFixed(2)}` : '—'}
+            </span>
+            {canFoil && foilPrice > 0 && (
+              <span className="font-mono text-[11px] text-fuchsia-400 inline-flex items-center gap-0.5 tabular-nums">
+                <Sparkles className="w-2.5 h-2.5" />
+                ${foilPrice.toFixed(2)}
+              </span>
+            )}
+          </div>
+          {/* Live in-binder counter matching SearchCardTile */}
+          <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums">
+            <span className="text-slate-500 font-sans text-[10px]">In Binder:</span>
+            <span className={binderNormal > 0 ? 'text-emerald-300 font-bold' : 'text-slate-500'}>
+              {binderNormal} Non-Foil
+            </span>
+            <span className="text-slate-700">·</span>
+            <span className={`inline-flex items-center gap-0.5 ${binderFoil > 0 ? 'text-fuchsia-300 font-bold' : 'text-slate-500'}`}>
+              <Sparkles className="w-2.5 h-2.5" />
+              {binderFoil} {foilLabel}
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Expandable Printings Picker */}
-      {showPrints && (
-        <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 bg-slate-900/60">
-          {loadingPrints ? (
-            <div className="flex items-center gap-2 text-xs text-slate-400 py-1.5">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
-              <span>Loading printings…</span>
-            </div>
-          ) : prints && prints.length > 0 ? (
-            <div className="flex items-center gap-1.5 flex-wrap max-h-36 overflow-y-auto pr-1">
-              {prints.map((p) => {
-                const pSet = (p.set || '').toUpperCase();
-                const pNum = p.collector_number || '';
-                const pPrice = getTcgplayerMarketPrice(p, isFoil);
-                const isCurrent = p.id === selectedCard.id;
-                const pNames = getCardNames(p);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCard(p);
-                      setShowPrints(false);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
-                      isCurrent
-                        ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-200 font-bold'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
-                    }`}
-                    title={`${pNames.actualName} — ${p.set_name || pSet} #${pNum}`}
-                  >
-                    <SetIcon
-                      setCode={pSet}
-                      setName={p.set_name}
-                      rarity={p.rarity}
-                      className="w-3 h-3"
-                    />
-                    <span>{pSet} #{pNum}</span>
-                    {pPrice > 0 && (
-                      <span className="text-emerald-400">${pPrice.toFixed(2)}</span>
-                    )}
-                  </button>
-                );
-              })}
+      {/* Add / Foil / Decrement Buttons matching SearchCardTile */}
+      <div className="flex items-center gap-2 shrink-0 sm:w-[240px]">
+        {(canNonfoil || binderNormal > 0) &&
+          (binderNormal > 0 && onRemove ? (
+            <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-emerald-500/40 shadow-sm min-w-0">
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={() => runAction('reg-sub', () => onRemove(card, false))}
+                className="px-2.5 py-2 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0 disabled:opacity-50"
+                title={`Remove 1 non-foil copy from ${binderName} (Currently: ${binderNormal})`}
+                aria-label={`Remove 1 non-foil ${names.actualName} from binder`}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canNonfoil || busyKey !== null}
+                onClick={() => canNonfoil && runAction('reg-add', () => onAdd(card, false))}
+                className="flex-1 flex items-center justify-center gap-1 py-2 px-2 text-xs font-bold transition-all cursor-pointer active:scale-95 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-200 disabled:opacity-60 disabled:cursor-not-allowed min-w-0"
+                title={`Add 1 non-foil copy to ${binderName} (Currently: ${binderNormal})`}
+              >
+                <Bookmark className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Add</span>
+                <span className="text-[11px] font-mono font-semibold opacity-90 tabular-nums">
+                  ({binderNormal})
+                </span>
+              </button>
             </div>
           ) : (
-            <p className="text-xs text-slate-500">No alternate printings found.</p>
-          )}
-        </div>
-      )}
+            <button
+              type="button"
+              disabled={!canNonfoil || busyKey !== null}
+              onClick={() => runAction('reg-add', () => onAdd(card, false))}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-200 border border-slate-700/80 disabled:opacity-50"
+              title={`Add 1 non-foil copy to ${binderName}`}
+            >
+              <Bookmark className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Add</span>
+            </button>
+          ))}
+
+        {(canFoil || binderFoil > 0) &&
+          (binderFoil > 0 && onRemove ? (
+            <div className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-fuchsia-500/40 shadow-sm min-w-0">
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={() => runAction('foil-sub', () => onRemove(card, true))}
+                className="px-2.5 py-2 bg-slate-800/95 hover:bg-rose-600 text-slate-300 hover:text-white border-r border-slate-700/80 transition-colors cursor-pointer active:scale-95 flex items-center justify-center shrink-0 disabled:opacity-50"
+                title={`Remove 1 ${foilLabel.toLowerCase()} copy from ${binderName} (Currently: ${binderFoil})`}
+                aria-label={`Remove 1 ${foilLabel.toLowerCase()} ${names.actualName} from binder`}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canFoil || busyKey !== null}
+                onClick={() => canFoil && runAction('foil-add', () => onAdd(card, true))}
+                className="flex-1 flex items-center justify-center gap-1 py-2 px-2 text-xs font-bold transition-all cursor-pointer active:scale-95 bg-slate-800 hover:bg-fuchsia-600 hover:text-white text-slate-200 disabled:opacity-60 disabled:cursor-not-allowed min-w-0"
+                title={`Add 1 ${foilLabel.toLowerCase()} copy to ${binderName} (Currently: ${binderFoil})`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+                <span>{foilLabel}</span>
+                <span className="text-[11px] font-mono font-semibold opacity-90 tabular-nums">
+                  ({binderFoil})
+                </span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!canFoil || busyKey !== null}
+              onClick={() => runAction('foil-add', () => onAdd(card, true))}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95 bg-slate-800 hover:bg-fuchsia-600 hover:text-white text-slate-200 border border-slate-700/80 disabled:opacity-50"
+              title={`Add 1 ${foilLabel.toLowerCase()} copy to ${binderName}`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" />
+              <span>{foilLabel}</span>
+            </button>
+          ))}
+      </div>
     </div>
   );
 };
@@ -341,21 +282,35 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
   existingCards,
   onClose,
   onAddCard,
+  onRemoveCard,
   onCardAdded,
   onViewAddedInBinder,
   onOpenFullSearch,
 }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ScryfallCard[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sessionAddedCount, setSessionAddedCount] = useState(0);
   const [lastAddedName, setLastAddedName] = useState<string | null>(null);
+  const activeExactModeRef = useRef(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const {
+    activePreview,
+    handleMouseEnter: onImageMouseEnter,
+    handleMouseMove: onImageMouseMove,
+    handleMouseLeave: onImageMouseLeave,
+    clearPreview: onImageClearPreview,
+  } = useImageHoverPreview(150);
 
   useEffect(() => {
     if (isOpen) {
@@ -364,8 +319,9 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
       setTimeout(() => inputRef.current?.focus(), 40);
     } else {
       abortRef.current?.abort();
+      onImageClearPreview();
     }
-  }, [isOpen]);
+  }, [isOpen, onImageClearPreview]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -405,11 +361,13 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     };
   }, [query, isOpen]);
 
-  // Live search debounced while typing
-  const runSearch = async (searchText: string, exact = false) => {
+  // Live search returning ALL printings (unique: 'prints')
+  const runSearch = async (searchText: string, exact = false, pageNum = 1, append = false) => {
     const trimmed = searchText.trim();
     if (!trimmed) {
       setResults([]);
+      setTotalCount(0);
+      setHasMore(false);
       setSearchError(null);
       return;
     }
@@ -417,28 +375,40 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    activeExactModeRef.current = exact;
 
-    setIsSearching(true);
+    if (append) {
+      setIsLoadingMore(true);
+    } else {
+      setIsSearching(true);
+    }
     setSearchError(null);
 
     try {
       const q = exact ? `!"${trimmed}"` : trimmed;
       const res = await searchCards({
         query: q,
-        order: 'name',
-        dir: 'asc',
+        unique: 'prints',
+        order: exact ? 'released' : 'name',
+        dir: exact ? 'desc' : 'asc',
+        page: pageNum,
         signal: controller.signal,
       });
       if (!controller.signal.aborted) {
-        setResults(res.data || []);
+        const nextData = res.data || [];
+        setResults((prev) => (append ? [...prev, ...nextData] : nextData));
+        setTotalCount(res.total_cards || nextData.length);
+        setHasMore(Boolean(res.has_more));
+        setPage(pageNum);
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError' && !controller.signal.aborted) {
-        setSearchError('Could not load card search results. Try another query.');
+        setSearchError('Could not load card printings. Try another query.');
       }
     } finally {
       if (!controller.signal.aborted) {
         setIsSearching(false);
+        setIsLoadingMore(false);
       }
     }
   };
@@ -448,11 +418,13 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setResults([]);
+      setTotalCount(0);
+      setHasMore(false);
       return;
     }
 
     const timer = setTimeout(() => {
-      runSearch(trimmed, false);
+      runSearch(trimmed, false, 1, false);
     }, 320);
 
     return () => clearTimeout(timer);
@@ -460,10 +432,10 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleAdd = async (card: ScryfallCard, isFoil: boolean, qty: number) => {
-    await onAddCard(card, isFoil, qty);
+  const handleAdd = async (card: ScryfallCard, isFoil: boolean) => {
+    await onAddCard(card, isFoil, 1);
     const names = getCardNames(card);
-    setSessionAddedCount((c) => c + qty);
+    setSessionAddedCount((c) => c + 1);
     setLastAddedName(names.actualName || card.name);
     onCardAdded?.({
       scryfallId: card.id,
@@ -474,13 +446,20 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
     });
   };
 
+  const handleRemove = onRemoveCard
+    ? async (card: ScryfallCard, isFoil: boolean) => {
+        await onRemoveCard(card, isFoil, 1);
+        setSessionAddedCount((c) => Math.max(0, c - 1));
+      }
+    : undefined;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-700/90 rounded-t-2xl sm:rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+        className="bg-slate-900 border border-slate-700/90 rounded-t-2xl sm:rounded-2xl w-full max-w-3xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -494,7 +473,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
               <span className="truncate">Add Cards to {binderName}</span>
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Search by card name, pick set printing or foil finish, and add directly to your binder.
+              All printings are shown below — click Add for Regular, Foil for Foil/Etched, or − to decrement.
             </p>
           </div>
           <button
@@ -513,7 +492,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
             onSubmit={(e) => {
               e.preventDefault();
               setShowSuggestions(false);
-              runSearch(query, false);
+              runSearch(query, false, 1, false);
             }}
             className="relative"
           >
@@ -536,6 +515,8 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
                 onClick={() => {
                   setQuery('');
                   setResults([]);
+                  setTotalCount(0);
+                  setHasMore(false);
                   setSuggestions([]);
                   inputRef.current?.focus();
                 }}
@@ -553,7 +534,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
             </button>
           </form>
 
-          {/* Autocomplete Dropdown */}
+          {/* Autocomplete Quick Picks */}
           {showSuggestions && suggestions.length > 0 && (
             <div className="flex items-center gap-1.5 flex-wrap pt-1">
               <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mr-0.5">
@@ -566,7 +547,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
                   onClick={() => {
                     setQuery(item);
                     setShowSuggestions(false);
-                    runSearch(item, true);
+                    runSearch(item, true, 1, false);
                   }}
                   className="px-2 py-0.5 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/50 text-[11px] text-slate-300 hover:text-emerald-300 transition-colors cursor-pointer"
                 >
@@ -577,27 +558,62 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
           )}
         </div>
 
-        {/* Results */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[240px]">
+        {/* All Printings Results */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[260px]">
           {isSearching ? (
             <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
-              <span className="text-xs font-medium">Searching cards…</span>
+              <span className="text-xs font-medium">Loading all printings…</span>
             </div>
           ) : searchError ? (
             <div className="text-center py-10 text-xs text-rose-400">{searchError}</div>
           ) : results.length > 0 ? (
-            results.slice(0, 40).map((card) => (
-              <QuickAddResultRow
-                key={card.id}
-                card={card}
-                existingCards={existingCards}
-                onAdd={handleAdd}
-              />
-            ))
+            <>
+              <div className="flex items-center justify-between text-[11px] text-slate-400 px-0.5 pb-1">
+                <span>
+                  Showing <strong className="text-slate-200">{results.length}</strong>
+                  {totalCount > results.length ? ` of ${totalCount}` : ''} printings
+                </span>
+                <span className="text-slate-500">Hover artwork to enlarge</span>
+              </div>
+              {results.map((card) => (
+                <QuickAddPrintingRow
+                  key={card.id}
+                  card={card}
+                  binderName={binderName}
+                  existingCards={existingCards}
+                  onAdd={handleAdd}
+                  onRemove={handleRemove}
+                  onHoverEnter={(e, hoveredCard) => {
+                    onImageMouseEnter(e, {
+                      imageUrl: getCardImageUrl(hoveredCard, 'large'),
+                      fallbackUrl: getCardImageUrl(hoveredCard, 'normal'),
+                      backImageUrl: getCardBackImageUrl(hoveredCard),
+                      name: getCardNames(hoveredCard).actualName,
+                      scryfallId: hoveredCard.id,
+                    });
+                  }}
+                  onHoverMove={onImageMouseMove}
+                  onHoverLeave={onImageMouseLeave}
+                />
+              ))}
+              {hasMore && (
+                <div className="pt-2 text-center">
+                  <button
+                    type="button"
+                    disabled={isLoadingMore}
+                    onClick={() => runSearch(query, activeExactModeRef.current, page + 1, true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
+                    <span>{isLoadingMore ? 'Loading More Printings…' : 'Load More Printings'}</span>
+                  </button>
+                </div>
+              )}
+            </>
           ) : query.trim().length >= 2 ? (
             <div className="text-center py-12 text-slate-400 space-y-2">
-              <p className="text-sm text-slate-300">No matching paper cards found for &ldquo;{query.trim()}&rdquo;.</p>
+              <p className="text-sm text-slate-300">No matching paper printings found for &ldquo;{query.trim()}&rdquo;.</p>
               <p className="text-xs text-slate-500">Check spelling or try the full search view for advanced filters.</p>
             </div>
           ) : (
@@ -605,7 +621,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
               <Search className="w-8 h-8 mx-auto text-slate-600" />
               <p className="text-sm text-slate-300 font-medium">Start typing a card name above</p>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                Cards you add appear immediately in the right place in your binder view.
+                Every printing will appear with Add (Regular) and Foil buttons so you can quickly catalog copies.
               </p>
             </div>
           )}
@@ -662,6 +678,8 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
           </div>
         </div>
       </div>
+
+      <ImageHoverPopup preview={activePreview} />
     </div>
   );
 };

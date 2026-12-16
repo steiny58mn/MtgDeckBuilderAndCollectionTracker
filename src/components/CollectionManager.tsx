@@ -149,6 +149,7 @@ interface CollectionManagerProps {
   onSelectCard: (card: ScryfallCard) => void;
   onOpenScanner?: () => void;
   onAddCardToBinder?: (card: ScryfallCard, isFoil: boolean, quantity?: number) => Promise<void> | void;
+  onRemoveCardFromBinder?: (card: ScryfallCard, isFoil: boolean, quantity?: number) => Promise<void> | void;
 }
 
 export const CollectionManager: React.FC<CollectionManagerProps> = ({
@@ -169,6 +170,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   onSelectCard,
   onOpenScanner,
   onAddCardToBinder,
+  onRemoveCardFromBinder,
 }) => {
   const [selectedBinderFilter, setSelectedBinderFilter] = useState<string>(
     activeBinder ? activeBinder.id : 'all'
@@ -2960,20 +2962,40 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           existingCards={binderFilteredCollection}
           onClose={() => {
             setShowQuickAddModal(false);
-            if (sessionAddedIdsRef.current.length > 0) {
-              scrollToAndHighlightCards(sessionAddedIdsRef.current, lastAddedCardIdRef.current);
+            const activeIds = new Set(binderFilteredCollection.map((c) => c.id));
+            const remainingSessionIds = sessionAddedIdsRef.current.filter((id) => activeIds.has(id));
+            sessionAddedIdsRef.current = remainingSessionIds;
+            if (remainingSessionIds.length > 0) {
+              const focusId =
+                lastAddedCardIdRef.current && activeIds.has(lastAddedCardIdRef.current)
+                  ? lastAddedCardIdRef.current
+                  : remainingSessionIds[remainingSessionIds.length - 1];
+              scrollToAndHighlightCards(remainingSessionIds, focusId);
             }
           }}
-          onAddCard={async (card, isFoil, qty) => {
+          onAddCard={async (card, isFoil, qty = 1) => {
             await onAddCardToBinder(card, isFoil, qty);
           }}
+          onRemoveCard={
+            onRemoveCardFromBinder
+              ? async (card, isFoil, qty = 1) => {
+                  await onRemoveCardFromBinder(card, isFoil, qty);
+                }
+              : undefined
+          }
           onCardAdded={(target) => {
             setPendingRevealTargets((prev) => [...prev, target]);
           }}
           onViewAddedInBinder={() => {
-            if (sessionAddedIdsRef.current.length > 0) {
-              scrollToAndHighlightCards(sessionAddedIdsRef.current, lastAddedCardIdRef.current);
-            } else if (lastAddedCardIdRef.current) {
+            const activeIds = new Set(binderFilteredCollection.map((c) => c.id));
+            const remainingSessionIds = sessionAddedIdsRef.current.filter((id) => activeIds.has(id));
+            if (remainingSessionIds.length > 0) {
+              const focusId =
+                lastAddedCardIdRef.current && activeIds.has(lastAddedCardIdRef.current)
+                  ? lastAddedCardIdRef.current
+                  : remainingSessionIds[remainingSessionIds.length - 1];
+              scrollToAndHighlightCards(remainingSessionIds, focusId);
+            } else if (lastAddedCardIdRef.current && activeIds.has(lastAddedCardIdRef.current)) {
               scrollToAndHighlightCards([lastAddedCardIdRef.current], lastAddedCardIdRef.current);
             }
           }}

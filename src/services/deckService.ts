@@ -2168,6 +2168,7 @@ export class DeckService {
 
   private static inMemoryDecks: Deck[] = [];
   private static inMemoryBinders: Binder[] = [];
+  private static lastSyncedRemoteBinders: Map<string, Binder> = new Map();
   private static inMemoryDeckHistory: Map<string, DeckHistoryItem[]> = new Map();
   private static historySnapshotCache: Map<string, DeckHistoryItem> = new Map();
   private static historyCleanupInFlight: Map<string, Promise<{ history: DeckHistoryItem[]; removedCount: number }>> = new Map();
@@ -2176,6 +2177,8 @@ export class DeckService {
   private static bindersLoadedFromDb = false;
   private static bindersLoading = false;
   private static syncInFlight: Promise<void> | null = null;
+  private static quietBinderRefreshInFlight: Promise<void> | null = null;
+  private static lastQuietBinderRefreshAt = 0;
   private static lastAuthUserKey: string | null = null;
 
   private static unsavedDeckIds: Set<string> = new Set();
@@ -2192,6 +2195,9 @@ export class DeckService {
   private static binderSaveStateListeners: Set<(state: 'idle' | 'saving' | 'saved' | 'error') => void> = new Set();
   private static binderSavedResetTimer: ReturnType<typeof setTimeout> | null = null;
   private static hasUnloadFlushListener = false;
+  private static hasCrossTabSyncListeners = false;
+  private static binderBroadcastChannel: BroadcastChannel | null = null;
+  private static readonly TAB_ID = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   private static setBindersLoading(loading: boolean) {
     if (this.bindersLoading === loading) return;
@@ -2357,6 +2363,412 @@ export class DeckService {
     }
   }
 
+  private static cloneBinderSnapshot(binder: Binder): Binder {
+    return JSON.parse(JSON.stringify(binder));
+  }
+
+  private static hasPendingBinderSave(binderId: string): boolean {
+    return (
+      this.binderRemoteSaveTimers.has(binderId) ||
+      this.binderRemoteSaveInFlight.has(binderId) ||
+      this.binderRemoteSaveQueued.has(binderId)
+    );
+  }
+
+  private static getBinderCardIdentityKey(c: CollectionCard): string {
+    const scry = (c.scryfallId || '').trim().toLowerCase();
+    const set = (c.set || '').trim().toLowerCase();
+    const num = String(c.collectorNumber || c.collector_number || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^0+([0-9]+[a-z]?)$/i, '$1');
+    const foil = Boolean(c.isFoil) ? '1' : '0';
+    const cond = (c.condition || 'NM').toUpperCase();
+    if (scry) return `scry:${scry}:${foil}:${cond}`;
+    if (set && num) return `print:${set}:${num}:${foil}:${cond}`;
+    return `name:${(c.name || '').trim().toLowerCase()}:${set}:${foil}:${cond}`;
+  }
+
+  private static areBinderCardsEqual(a: CollectionCard, b: CollectionCard): boolean {
+    if (a === b) return true;
+    return (
+      (a.quantity || 1) === (b.quantity || 1) &&
+      Boolean(a.isFoil) === Boolean(b.isFoil) &&
+      (a.condition || 'NM') === (b.condition || 'NM') &&
+      (a.scryfallId || '').toLowerCase() === (b.scryfallId || '').toLowerCase() &&
+      (a.set || '').toLowerCase() === (b.set || '').toLowerCase() &&
+      String(a.collectorNumber || a.collector_number || '').trim().toLowerCase() ===
+        String(b.collectorNumber || b.collector_number || '').trim().toLowerCase() &&
+      (a.notes || '') === (b.notes || '') &&
+      (a.acquiredPrice ?? null) === (b.acquiredPrice ?? null) &&
+      (a.currentPriceUsd ?? null) === (b.currentPriceUsd ?? null)
+    );
+  }
+
+  private static haveBindersChanged(a: Binder, b: Binder): boolean {
+    if ((a.name || '') !== (b.name || '')) return true;
+    if ((a.description || '') !== (b.description || '')) return true;
+    if ((a.coverCardUrl || '') !== (b.coverCardUrl || '')) return true;
+    const cardsA = a.cards || [];
+    const cardsB = b.cards || [];
+    if (cardsA.length !== cardsB.length) return true;
+    const mapB = new Map<string, CollectionCard>();
+    for (const c of cardsB) {
+      mapB.set(c.id, c);
+    }
+    for (const cA of cardsA) {
+      const cB = mapB.get(cA.id);
+      if (!cB || !this.areBinderCardsEqual(cA, cB)) return true;
+    }
+    return false;
+  }
+
+  private static mergeBinderCardsThreeWay(
+    baseCards: CollectionCard[],
+    localCards: CollectionCard[],
+    remoteCards: CollectionCard[]
+  ): CollectionCard[] {
+    const baseById = new Map<string, CollectionCard>();
+    for (const c of baseCards) baseById.set(c.id, c);
+
+    const localById = new Map<string, CollectionCard>();
+    for (const c of localCards) localById.set(c.id, c);
+
+    const localNewByIdentity = new Map<string, CollectionCard[]>();
+    for (const c of localCards) {
+      if (!baseById.has(c.id)) {
+        const key = this.getBinderCardIdentityKey(c);
+        const list = localNewByIdentity.get(key) || [];
+        list.push(c);
+        localNewByIdentity.set(key, list);
+      }
+    }
+
+    const pickField = <K extends keyof CollectionCard>(
+      b: CollectionCard,
+      l: CollectionCard,
+      r: CollectionCard,
+      key: K
+    ): CollectionCard[K] => {
+      const lVal = l[key];
+      const bVal = b[key];
+      const rVal = r[key];
+      if (lVal !== bVal) return lVal;
+      if (rVal !== bVal) return rVal;
+      return bVal;
+    };
+
+    const consumedLocalIds = new Set<string>();
+    const merged: CollectionCard[] = [];
+
+    // 1. Walk remote cards (preserves newly added remote cards & remote card updates)
+    for (const r of remoteCards) {
+      const b = baseById.get(r.id);
+      const l = localById.get(r.id);
+
+      if (b) {
+        if (l) {
+          consumedLocalIds.add(l.id);
+          const localChanged = !this.areBinderCardsEqual(l, b);
+          const remoteChanged = !this.areBinderCardsEqual(r, b);
+
+          if (!localChanged) {
+            merged.push(r);
+          } else if (!remoteChanged) {
+            merged.push(l);
+          } else {
+            const baseQty = b.quantity || 1;
+            const localDelta = (l.quantity || 1) - baseQty;
+            const remoteDelta = (r.quantity || 1) - baseQty;
+            const mergedQty = Math.max(1, baseQty + localDelta + remoteDelta);
+
+            merged.push({
+              ...r,
+              ...l,
+              quantity: mergedQty,
+              isFoil: pickField(b, l, r, 'isFoil'),
+              condition: pickField(b, l, r, 'condition'),
+              notes: pickField(b, l, r, 'notes'),
+              acquiredPrice: pickField(b, l, r, 'acquiredPrice'),
+              currentPriceUsd: pickField(b, l, r, 'currentPriceUsd'),
+              scryfallId: pickField(b, l, r, 'scryfallId'),
+              set: pickField(b, l, r, 'set'),
+              setName: pickField(b, l, r, 'setName'),
+              collectorNumber: pickField(b, l, r, 'collectorNumber'),
+              collector_number: pickField(b, l, r, 'collector_number'),
+              imageUrl: pickField(b, l, r, 'imageUrl'),
+            });
+          }
+        } else {
+          // Deleted locally vs base: honor delete if remote didn't modify it; keep remote edit otherwise
+          if (!this.areBinderCardsEqual(r, b)) {
+            merged.push(r);
+          }
+        }
+      } else {
+        // Added remotely (not in base)
+        if (l) {
+          // Same exact card ID already present locally (e.g. synced via BroadcastChannel) — do NOT double-count
+          consumedLocalIds.add(l.id);
+          merged.push((l.quantity || 1) !== (r.quantity || 1) || (l.notes || '') !== (r.notes || '') ? l : r);
+        } else {
+          // Check if local independently added the same printing+finish+condition with a different ID
+          const idKey = this.getBinderCardIdentityKey(r);
+          const matchingLocalNew = localNewByIdentity.get(idKey);
+          const pairedLocal = matchingLocalNew?.find((cand) => !consumedLocalIds.has(cand.id));
+          if (pairedLocal) {
+            consumedLocalIds.add(pairedLocal.id);
+            merged.push({
+              ...r,
+              quantity: (r.quantity || 1) + (pairedLocal.quantity || 1),
+              notes: pairedLocal.notes || r.notes,
+              acquiredPrice: pairedLocal.acquiredPrice ?? r.acquiredPrice,
+              currentPriceUsd: pairedLocal.currentPriceUsd ?? r.currentPriceUsd,
+            });
+          } else {
+            merged.push(r);
+          }
+        }
+      }
+    }
+
+    // 2. Walk remaining local cards (new local additions, or locally edited cards deleted remotely)
+    for (const l of localCards) {
+      if (consumedLocalIds.has(l.id)) continue;
+      const b = baseById.get(l.id);
+      if (!b) {
+        // Added locally in this tab
+        merged.push(l);
+      } else if (!this.areBinderCardsEqual(l, b)) {
+        // Modified locally after remote deleted it — preserve local edit
+        merged.push(l);
+      }
+    }
+
+    return merged;
+  }
+
+  private static mergeBinderThreeWay(base: Binder, local: Binder, remote: Binder): Binder {
+    const mergedCards = this.mergeBinderCardsThreeWay(
+      base.cards || [],
+      local.cards || [],
+      remote.cards || []
+    );
+    const name =
+      (local.name || '') !== (base.name || '')
+        ? local.name
+        : (remote.name || '') !== (base.name || '')
+          ? remote.name
+          : base.name;
+    const description =
+      (local.description || '') !== (base.description || '')
+        ? local.description
+        : (remote.description || '') !== (base.description || '')
+          ? remote.description
+          : base.description;
+    const coverCardUrl =
+      (local.coverCardUrl || '') !== (base.coverCardUrl || '')
+        ? local.coverCardUrl
+        : (remote.coverCardUrl || '') !== (base.coverCardUrl || '')
+          ? remote.coverCardUrl
+          : base.coverCardUrl;
+
+    return {
+      ...remote,
+      ...local,
+      name,
+      description,
+      coverCardUrl,
+      cards: mergedCards,
+      cardCount: mergedCards.reduce((acc, c) => acc + (c.quantity || 1), 0),
+      updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+    };
+  }
+
+  private static getCurrentUserSyncKey(): string {
+    const user = AuthService.getCurrentUser();
+    return user?.userId || user?.username || 'guest';
+  }
+
+  private static broadcastBinderSync(
+    payload:
+      | { type: 'binder_local_updated' | 'binder_remote_synced'; binder: Binder }
+      | { type: 'binder_deleted'; binderId: string }
+  ) {
+    if (typeof window === 'undefined' || !this.binderBroadcastChannel) return;
+    try {
+      this.binderBroadcastChannel.postMessage({
+        ...payload,
+        sourceTabId: this.TAB_ID,
+        userKey: this.getCurrentUserSyncKey(),
+        timestamp: Date.now(),
+      });
+    } catch {}
+  }
+
+  private static applyIncomingTabBinders(incomingBinders: Binder[], isRemoteConfirmed: boolean) {
+    let changed = false;
+    const nextBinders = [...this.inMemoryBinders];
+
+    for (const incoming of incomingBinders) {
+      if (!incoming?.id) continue;
+      if (isRemoteConfirmed) {
+        this.lastSyncedRemoteBinders.set(incoming.id, this.cloneBinderSnapshot(incoming));
+      }
+
+      const localIdx = nextBinders.findIndex((b) => b.id === incoming.id);
+      if (localIdx === -1) {
+        nextBinders.unshift(incoming);
+        changed = true;
+      } else {
+        const localBinder = nextBinders[localIdx];
+        if (this.hasPendingBinderSave(incoming.id)) {
+          const base = this.lastSyncedRemoteBinders.get(incoming.id);
+          const merged = base
+            ? this.mergeBinderThreeWay(base, localBinder, incoming)
+            : {
+                ...incoming,
+                ...localBinder,
+                cards: this.mergeBinderCardsThreeWay([], localBinder.cards || [], incoming.cards || []),
+                updatedAt: Math.max(localBinder.updatedAt || 0, incoming.updatedAt || 0),
+              };
+          merged.cardCount = (merged.cards || []).reduce((acc, c) => acc + (c.quantity || 1), 0);
+          if (this.haveBindersChanged(localBinder, merged)) {
+            nextBinders[localIdx] = merged;
+            changed = true;
+          }
+        } else if (this.haveBindersChanged(localBinder, incoming)) {
+          nextBinders[localIdx] = incoming;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.inMemoryBinders = nextBinders;
+      this.notifyBinders();
+    }
+  }
+
+  private static ensureCrossTabSyncListeners() {
+    if (this.hasCrossTabSyncListeners || typeof window === 'undefined') return;
+    this.hasCrossTabSyncListeners = true;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.binderBroadcastChannel = new BroadcastChannel('mtg_binder_sync_v1');
+        this.binderBroadcastChannel.onmessage = (event: MessageEvent) => {
+          const msg = event.data;
+          if (!msg || msg.sourceTabId === this.TAB_ID) return;
+          if (msg.userKey && msg.userKey !== this.getCurrentUserSyncKey()) return;
+
+          if ((msg.type === 'binder_local_updated' || msg.type === 'binder_remote_synced') && msg.binder) {
+            this.applyIncomingTabBinders([msg.binder], msg.type === 'binder_remote_synced');
+          } else if (msg.type === 'binder_deleted' && msg.binderId) {
+            const timer = this.binderRemoteSaveTimers.get(msg.binderId);
+            if (timer) {
+              clearTimeout(timer);
+              this.binderRemoteSaveTimers.delete(msg.binderId);
+            }
+            this.binderRemoteSaveQueued.delete(msg.binderId);
+            this.lastSyncedRemoteBinders.delete(msg.binderId);
+            const prevLen = this.inMemoryBinders.length;
+            this.inMemoryBinders = this.inMemoryBinders.filter((b) => b.id !== msg.binderId);
+            if (this.inMemoryBinders.length !== prevLen) {
+              this.notifyBinders();
+            }
+          }
+        };
+      } catch {}
+    }
+
+    // Fallback sync via localStorage 'storage' event across tabs
+    window.addEventListener('storage', (e: StorageEvent) => {
+      if (!e.key || e.key !== this.getCacheKey('binders') || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (!Array.isArray(parsed)) return;
+        const normalized: Binder[] = parsed.map((b: any) => ({
+          ...b,
+          cards: (b.cards || []).map(normalizeBinderCard),
+        }));
+        this.applyIncomingTabBinders(normalized, false);
+      } catch {}
+    });
+
+    // Silently pull & merge remote binder updates when returning focus to an open tab
+    const onTabFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!AuthService.isLoggedIn() || !this.hasInitialized || !this.bindersLoadedFromDb) return;
+      if (Date.now() - this.lastQuietBinderRefreshAt < 3000) return;
+      void this.refreshBindersQuietly();
+    };
+    window.addEventListener('focus', onTabFocus);
+    document.addEventListener('visibilitychange', onTabFocus);
+  }
+
+  public static async refreshBindersQuietly(): Promise<void> {
+    if (!AuthService.isLoggedIn()) return;
+    if (this.quietBinderRefreshInFlight) return this.quietBinderRefreshInFlight;
+    this.lastQuietBinderRefreshAt = Date.now();
+
+    const run = (async () => {
+      try {
+        const result = await fetchRemoteBindersResult();
+        if (!result.ok) return;
+
+        let changed = false;
+        const mergedBinders: Binder[] = [];
+        const seenIds = new Set<string>();
+
+        for (const remoteB of result.binders) {
+          seenIds.add(remoteB.id);
+          const prevBase = this.lastSyncedRemoteBinders.get(remoteB.id);
+          this.lastSyncedRemoteBinders.set(remoteB.id, this.cloneBinderSnapshot(remoteB));
+
+          const localB = this.inMemoryBinders.find((b) => b.id === remoteB.id);
+          if (!localB) {
+            mergedBinders.push(remoteB);
+            changed = true;
+          } else if (this.hasPendingBinderSave(remoteB.id)) {
+            if (prevBase && this.haveBindersChanged(prevBase, remoteB)) {
+              const merged = this.mergeBinderThreeWay(prevBase, localB, remoteB);
+              mergedBinders.push(merged);
+              if (this.haveBindersChanged(localB, merged)) changed = true;
+            } else {
+              mergedBinders.push(localB);
+            }
+          } else if (this.haveBindersChanged(localB, remoteB)) {
+            mergedBinders.push(remoteB);
+            changed = true;
+          } else {
+            mergedBinders.push(localB);
+          }
+        }
+
+        // Preserve any brand-new local binder waiting to flush
+        for (const localB of this.inMemoryBinders) {
+          if (!seenIds.has(localB.id) && this.hasPendingBinderSave(localB.id)) {
+            mergedBinders.push(localB);
+          } else if (!seenIds.has(localB.id)) {
+            changed = true;
+          }
+        }
+
+        if (changed) {
+          this.inMemoryBinders = mergedBinders;
+          this.scheduleBindersCachePersist();
+          this.notifyBinders();
+        }
+      } catch {}
+    })().finally(() => {
+      this.quietBinderRefreshInFlight = null;
+    });
+
+    this.quietBinderRefreshInFlight = run;
+    return run;
+  }
+
   private static ensureUnloadFlushListener() {
     if (this.hasUnloadFlushListener || typeof window === 'undefined') return;
     this.hasUnloadFlushListener = true;
@@ -2377,7 +2789,7 @@ export class DeckService {
           const timer = this.binderRemoteSaveTimers.get(id);
           if (timer) clearTimeout(timer);
           this.binderRemoteSaveTimers.delete(id);
-          void this.flushRemoteBinderSave(id);
+          void this.flushRemoteBinderSave(id, { skipRemoteMerge: true });
         }
       }
     };
@@ -2575,20 +2987,31 @@ export class DeckService {
 
         const bindersPromise = fetchRemoteBindersResult().then((result) => {
           if (result.ok) {
-            // Preserve any binder that received a brand-new local edit while this fetch was in flight
+            const seenIds = new Set<string>();
+            // Preserve & 3-way merge any binder that received local edits while this fetch was in flight
             const mergedBinders = result.binders.map((remoteB) => {
-              if (
-                this.binderRemoteSaveTimers.has(remoteB.id) ||
-                this.binderRemoteSaveInFlight.has(remoteB.id) ||
-                this.binderRemoteSaveQueued.has(remoteB.id)
-              ) {
+              seenIds.add(remoteB.id);
+              const prevBase = this.lastSyncedRemoteBinders.get(remoteB.id);
+              this.lastSyncedRemoteBinders.set(remoteB.id, this.cloneBinderSnapshot(remoteB));
+
+              if (this.hasPendingBinderSave(remoteB.id)) {
                 const localB = this.inMemoryBinders.find((b) => b.id === remoteB.id);
-                if (localB) return localB;
+                if (localB) {
+                  return prevBase && this.haveBindersChanged(prevBase, remoteB)
+                    ? this.mergeBinderThreeWay(prevBase, localB, remoteB)
+                    : localB;
+                }
               }
               return remoteB;
             });
+            for (const localB of this.inMemoryBinders) {
+              if (!seenIds.has(localB.id) && this.hasPendingBinderSave(localB.id)) {
+                mergedBinders.push(localB);
+              }
+            }
             this.inMemoryBinders = mergedBinders;
             this.bindersLoadedFromDb = true;
+            this.lastQuietBinderRefreshAt = Date.now();
             this.scheduleBindersCachePersist();
             this.setBindersLoading(false);
             this.notifyBinders();
@@ -2625,6 +3048,7 @@ export class DeckService {
   }
 
   private static initSync() {
+    this.ensureCrossTabSyncListeners();
     this.loadCachedState();
     if (this.hasInitialized) return;
     this.hasInitialized = true;
@@ -2944,9 +3368,13 @@ export class DeckService {
 
   /**
    * Flush a serialized remote save for a single binder ID using its latest in-memory state.
-   * Ensures rapid edits never race out-of-order on the backend.
+   * Performs a pre-save 3-way merge against the latest server copy if another tab/device modified
+   * this binder since it was last synced, preventing lost card additions or quantity changes.
    */
-  private static async flushRemoteBinderSave(binderId: string): Promise<void> {
+  private static async flushRemoteBinderSave(
+    binderId: string,
+    options?: { skipRemoteMerge?: boolean }
+  ): Promise<void> {
     if (this.binderRemoteSaveInFlight.has(binderId)) {
       this.binderRemoteSaveQueued.add(binderId);
       return;
@@ -2959,12 +3387,46 @@ export class DeckService {
       // eslint-disable-next-line no-constant-condition
       while (true) {
         this.binderRemoteSaveQueued.delete(binderId);
-        const latestBinder = this.inMemoryBinders.find((b) => b.id === binderId);
+        let latestBinder = this.inMemoryBinders.find((b) => b.id === binderId);
         if (!latestBinder) break;
 
         this.setStatus('syncing');
         this.setBinderSaveState('saving');
+
+        // Check for concurrent remote edits from another tab/device before overwriting the binder
+        const baseBinder = this.lastSyncedRemoteBinders.get(binderId);
+        if (!options?.skipRemoteMerge && baseBinder && AuthService.isLoggedIn()) {
+          try {
+            const remoteResult = await fetchRemoteBindersResult();
+            if (remoteResult.ok) {
+              const remoteBinder = remoteResult.binders.find((b) => b.id === binderId);
+              if (remoteBinder) {
+                this.lastSyncedRemoteBinders.set(binderId, this.cloneBinderSnapshot(remoteBinder));
+                // Re-read in-memory state in case user interacted while remote GET was in flight
+                latestBinder = this.inMemoryBinders.find((b) => b.id === binderId) || latestBinder;
+
+                if (this.haveBindersChanged(baseBinder, remoteBinder)) {
+                  const merged = this.mergeBinderThreeWay(baseBinder, latestBinder, remoteBinder);
+                  latestBinder = merged;
+                  const idx = this.inMemoryBinders.findIndex((b) => b.id === binderId);
+                  if (idx >= 0) {
+                    this.inMemoryBinders[idx] = merged;
+                  } else {
+                    this.inMemoryBinders.unshift(merged);
+                  }
+                  this.notifyBinders();
+                  this.scheduleBindersCachePersist();
+                }
+              }
+            }
+          } catch {}
+        }
+
         lastOk = await saveRemoteBinder(latestBinder);
+        if (lastOk) {
+          this.lastSyncedRemoteBinders.set(binderId, this.cloneBinderSnapshot(latestBinder));
+          this.broadcastBinderSync({ type: 'binder_remote_synced', binder: latestBinder });
+        }
 
         if (!this.binderRemoteSaveQueued.has(binderId)) {
           break;
@@ -2990,9 +3452,12 @@ export class DeckService {
    * JSON serialization, cache write, or network request.
    */
   static async saveBinder(binder: Binder, options?: { debounceMs?: number }): Promise<void> {
+    this.ensureCrossTabSyncListeners();
+
     const updated: Binder = {
       ...binder,
       cards: binder.cards || [],
+      cardCount: (binder.cards || []).reduce((acc, c) => acc + (c.quantity || 1), 0),
       updatedAt: Date.now(),
     };
 
@@ -3005,6 +3470,9 @@ export class DeckService {
 
     // Notify UI first so clicks paint on the very next frame
     this.notifyBinders();
+
+    // Immediately broadcast to other open tabs in the same browser
+    this.broadcastBinderSync({ type: 'binder_local_updated', binder: updated });
 
     // Defer localStorage JSON serialization off the click frame
     this.scheduleBindersCachePersist();
@@ -3056,9 +3524,11 @@ export class DeckService {
       this.binderRemoteSaveTimers.delete(binderId);
     }
     this.binderRemoteSaveQueued.delete(binderId);
+    this.lastSyncedRemoteBinders.delete(binderId);
 
     this.inMemoryBinders = this.inMemoryBinders.filter((b) => b.id !== binderId);
     this.notifyBinders();
+    this.broadcastBinderSync({ type: 'binder_deleted', binderId });
     this.scheduleBindersCachePersist(0);
 
     this.setStatus('syncing');
@@ -3947,9 +4417,11 @@ export class DeckService {
     this.lastSavedDecks.clear();
     this.unsavedDeckIds.clear();
     this.inMemoryBinders = [];
+    this.lastSyncedRemoteBinders.clear();
     this.bindersLoadedFromDb = false;
     this.hasInitialized = false;
     this.syncInFlight = null;
+    this.quietBinderRefreshInFlight = null;
     this.setBindersLoading(false);
     this.notifyDecks();
     this.notifyBinders();
@@ -3967,6 +4439,7 @@ export class DeckService {
       this.lastAuthUserKey = nextUserKey;
       if (userChanged) {
         this.inMemoryBinders = [];
+        this.lastSyncedRemoteBinders.clear();
         this.bindersLoadedFromDb = false;
         this.notifyBinders();
       }

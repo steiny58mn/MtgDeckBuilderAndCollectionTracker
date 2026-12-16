@@ -1054,8 +1054,9 @@ export default function App() {
     quantity: number,
     targetBinderIdParam?: string
   ) => {
+    const latestBinders = DeckService.getLocalBinders();
     const targetBinderId = targetBinderIdParam || activeBinder?.id || 'binder-main';
-    const targetBinder = binders.find((b) => b.id === targetBinderId) || binders[0];
+    const targetBinder = latestBinders.find((b) => b.id === targetBinderId) || binders.find((b) => b.id === targetBinderId) || latestBinders[0] || binders[0];
     if (!targetBinder) return;
 
     let binderCards = [...(targetBinder.cards || [])];
@@ -1483,10 +1484,12 @@ export default function App() {
       setActiveTab('decks');
     } else if (tab === 'collection') {
       if (activeBinder && AuthService.isLoggedIn()) {
-        await DeckService.saveBinder({ ...activeBinder, updatedAt: Date.now() });
+        await DeckService.flushPendingBinderSaves();
       }
       if (AuthService.isLoggedIn() && !DeckService.hasLoadedBindersFromDb() && !DeckService.isBindersLoading()) {
         DeckService.syncWithRemote();
+      } else if (AuthService.isLoggedIn()) {
+        void DeckService.refreshBindersQuietly();
       }
       setActiveBinder(null);
       setActiveTab('collection');
@@ -1625,6 +1628,9 @@ export default function App() {
                 onOpenScanner={() => setIsScannerOpen(true)}
                 onAddCardToBinder={async (card, isFoil, quantity = 1) => {
                   await handleAddCardToCollection(card, quantity, isFoil, 'NM', undefined, activeBinder?.id, true);
+                }}
+                onRemoveCardFromBinder={async (card, isFoil, quantity = 1) => {
+                  await handleDeleteCardFromBinder(card, isFoil, quantity, activeBinder?.id, true);
                 }}
               />
             </Suspense>
