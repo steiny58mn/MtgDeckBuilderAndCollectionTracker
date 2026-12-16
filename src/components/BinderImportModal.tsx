@@ -183,8 +183,23 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
             imageUrl = matched.image_uris?.normal || matched.card_faces?.[0]?.image_uris?.normal;
           }
 
+          const resolvedFlavorName = c.flavor_name || matched.flavor_name;
+          const resolvedPrintedName = c.printed_name || matched.printed_name;
+          const resolvedName =
+            matched.flavor_name &&
+            c.name &&
+            matched.flavor_name.toLowerCase() === c.name.trim().toLowerCase() &&
+            matched.name
+              ? matched.name
+              : c.name;
+
           return {
             ...c,
+            name: resolvedName,
+            printed_name: resolvedPrintedName,
+            printedName: resolvedPrintedName,
+            flavor_name: resolvedFlavorName,
+            flavorName: resolvedFlavorName,
             // Edition: 100% preserved
             set: set ? set.toLowerCase() : '',
             setName: setName || c.setName || set,

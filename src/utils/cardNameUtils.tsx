@@ -1,17 +1,19 @@
 import React from 'react';
 
 export interface CardNames {
-  /** The actual name on this specific card version (the printed / unofficial / flavor name, or oracle name if none) */
+  /** The primary name used to list and sort this card (official Oracle name for subtitle/flavor cards; printed single title for single-title UB cards) */
   actualName: string;
   /** Same as actualName (for convenient drop-in replacement) */
   displayName: string;
-  /** The official rules / Oracle MTG name (e.g. "Rashel, Fist of Torm") */
+  /** The official rules / Oracle MTG name (e.g. "Rashel, Fist of Torm", "Fellwar Stone") */
   oracleName: string;
-  /** The unofficial / alternate / flavor name (e.g. "Xenk, Paladin Unbroken") if present */
+  /** The unofficial / alternate / flavor name (e.g. "Xenk, Paladin Unbroken", "The Ball") if present */
   unofficialName?: string;
-  /** True if this card possesses an unofficial / alternate name distinct from its oracle name */
+  /** True if this card possesses an unofficial / alternate name distinct from its primary/oracle name */
   hasAlternateName: boolean;
-  /** Formatted subtitle (e.g. "as Rashel, Fist of Torm") */
+  /** True when this printing has a printed Magic-name subtitle bar (Scryfall flavor_name, e.g. SLD #1040 "The Ball" / "Fellwar Stone") so it lists under its Oracle name */
+  isFlavorVariant?: boolean;
+  /** Formatted subtitle (e.g. "as Rashel, Fist of Torm" for single-title UB cards, or "aka The Ball" for flavor-name skins) */
   subtitle?: string;
 }
 
@@ -376,10 +378,11 @@ export function getCanonicalCardName(name: string): string {
 }
 
 /**
- * Canonical dictionary of known Universes Beyond, Secret Lair, Godzilla, and Dracula crossover pairs.
- * Maps: unofficial name (lowercase) -> official Oracle name (canonical title).
+ * Universes Beyond / Secret Lair cards printed with ONLY ONE title on the card (no subtitle bar).
+ * In Scryfall these carry `printed_name` without `flavor_name`.
+ * Maps: printed single-title name (lowercase) -> official Oracle name.
  */
-export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
+export const SINGLE_TITLE_UB_TO_ORACLE: Record<string, string> = {
   // Dungeons & Dragons: Honor Among Thieves (SLD -> SLX)
   'xenk, paladin unbroken': 'Rashel, Fist of Torm',
   'simon, wild magic sorcerer': 'Mathise, Surge Channeler',
@@ -420,6 +423,16 @@ export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
   'michonne, ruthless survivor': 'Enkira, Hostile Scavenger',
   'negan, the cold-blooded': 'Malik, Grim Manipulator',
   'lucille': "Gisa's Favorite Shovel",
+};
+
+/**
+ * Flavor-name alternate skins (Godzilla, Dracula, Secret Lair subtitle promos like SLD #1040 "The Ball")
+ * that physically print the official MTG card name in a subtitle bar underneath the flavor title.
+ * In Scryfall these carry `flavor_name` and list/sort under their official Oracle name.
+ */
+export const FLAVOR_NAME_TO_ORACLE: Record<string, string> = {
+  // Secret Lair flavor-name skins with subtitle
+  'the ball': 'Fellwar Stone',
 
   // Godzilla Series (IKO)
   'godzilla, king of the monsters': 'Zilortha, Strength Incarnate',
@@ -458,9 +471,18 @@ export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
 };
 
 /**
- * Maps: official Oracle name (lowercase) -> default unofficial/crossover name (canonical title)
+ * Combined dictionary of known Universes Beyond, Secret Lair, Godzilla, and Dracula alternate names.
+ * Maps: alternate/unofficial/flavor name (lowercase) -> official Oracle name (canonical title).
  */
-export const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
+export const UNOFFICIAL_TO_ORACLE: Record<string, string> = {
+  ...SINGLE_TITLE_UB_TO_ORACLE,
+  ...FLAVOR_NAME_TO_ORACLE,
+};
+
+/**
+ * Maps: official Oracle name (lowercase) -> single-title Universes Beyond name (for SLD printings without subtitle).
+ */
+export const SINGLE_TITLE_ORACLE_TO_UNOFFICIAL: Record<string, string> = {
   // Dungeons & Dragons: Honor Among Thieves
   'rashel, fist of torm': 'Xenk, Paladin Unbroken',
   'mathise, surge channeler': 'Simon, Wild Magic Sorcerer',
@@ -499,6 +521,13 @@ export const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
   'enkira, hostile scavenger': 'Michonne, Ruthless Survivor',
   'malik, grim manipulator': 'Negan, the Cold-Blooded',
   "gisa's favorite shovel": 'Lucille',
+};
+
+/**
+ * Maps: official Oracle name (lowercase) -> default unofficial/crossover name (canonical title)
+ */
+export const ORACLE_TO_UNOFFICIAL: Record<string, string> = {
+  ...SINGLE_TITLE_ORACLE_TO_UNOFFICIAL,
 
   // Godzilla
   'zilortha, strength incarnate': 'Godzilla, King of the Monsters',
@@ -738,7 +767,7 @@ export function getCardNames(card: any): CardNames {
   const setCode = (card.set || card.Set || card.set_code || '').trim().toLowerCase();
   const collectorNum = String(card.collectorNumber || card.collector_number || card.CollectorNumber || '').trim();
 
-  // Check specific Scryfall ID
+  // Check specific Scryfall ID (single-title Universes Beyond printings)
   const scryId = String(card.scryfallId || card.scryfall_id || card.id || '').trim().toLowerCase();
   if (scryId && SPECIFIC_SCRYFALL_ID_MAP[scryId]) {
     const specific = SPECIFIC_SCRYFALL_ID_MAP[scryId];
@@ -748,11 +777,12 @@ export function getCardNames(card: any): CardNames {
       oracleName: specific.oracleName,
       unofficialName: specific.actualName,
       hasAlternateName: true,
+      isFlavorVariant: false,
       subtitle: `as ${specific.oracleName}`,
     };
   }
 
-  // Check specific set + collector number match (e.g. SLD #428 -> E. Honda, Sumo Champion)
+  // Check specific set + collector number match (single-title UB e.g. SLD #428 -> E. Honda, Sumo Champion)
   if (setCode && collectorNum) {
     const printKey = `${setCode}:${collectorNum.toLowerCase()}`;
     const specific = SPECIFIC_PRINTING_MAP[printKey];
@@ -763,39 +793,91 @@ export function getCardNames(card: any): CardNames {
         oracleName: specific.oracleName,
         unofficialName: specific.actualName,
         hasAlternateName: true,
+        isFlavorVariant: false,
         subtitle: `as ${specific.oracleName}`,
       };
     }
   }
 
-  // Check explicit printed_name or flavor_name from card data (e.g. Scryfall or backend)
-  const face0Alt = (card.card_faces?.[0]?.printed_name || card.card_faces?.[0]?.flavor_name || '').trim();
-  const face1Alt = (card.card_faces?.[1]?.printed_name || card.card_faces?.[1]?.flavor_name || '').trim();
-  const combinedFaceAlt = face0Alt && face1Alt ? `${face0Alt} // ${face1Alt}` : face0Alt;
-  const explicitAlt = (
-    card.printed_name ||
-    card.printedName ||
-    card.PrintedName ||
+  // Separate Scryfall `flavor_name` (cards WITH a printed Magic-name subtitle bar, e.g. SLD #1040 "The Ball" / "Fellwar Stone")
+  // from `printed_name` (cards printed with ONLY ONE title, e.g. SLD #428 "E. Honda, Sumo Champion").
+  const face0Flavor = (card.card_faces?.[0]?.flavor_name || card.card_faces?.[0]?.flavorName || '').trim();
+  const face1Flavor = (card.card_faces?.[1]?.flavor_name || card.card_faces?.[1]?.flavorName || '').trim();
+  const combinedFaceFlavor = face0Flavor && face1Flavor ? `${face0Flavor} // ${face1Flavor}` : face0Flavor;
+  const explicitFlavor = (
     card.flavor_name ||
     card.flavorName ||
     card.FlavorName ||
-    combinedFaceAlt ||
+    combinedFaceFlavor ||
     ''
   ).trim();
 
-  if (explicitAlt && explicitAlt.toLowerCase() !== rawName.toLowerCase()) {
-    return {
-      actualName: explicitAlt,
-      displayName: explicitAlt,
-      oracleName: rawName,
-      unofficialName: explicitAlt,
-      hasAlternateName: true,
-      subtitle: `as ${rawName}`,
-    };
-  }
+  const face0Printed = (card.card_faces?.[0]?.printed_name || card.card_faces?.[0]?.printedName || '').trim();
+  const face1Printed = (card.card_faces?.[1]?.printed_name || card.card_faces?.[1]?.printedName || '').trim();
+  const combinedFacePrinted = face0Printed && face1Printed ? `${face0Printed} // ${face1Printed}` : face0Printed;
+  const explicitPrinted = (
+    card.printed_name ||
+    card.printedName ||
+    card.PrintedName ||
+    combinedFacePrinted ||
+    ''
+  ).trim();
 
   const rawLower = rawName.toLowerCase();
   const rawFrontLower = rawLower.split(/\s*\/\/\s*/)[0].trim();
+
+  // Guard against legacy scanner saves that copied a single-title `printed_name` into `flavor_name` identically
+  const explicitFlavorLower = explicitFlavor.toLowerCase();
+  const explicitFlavorFrontLower = explicitFlavorLower.split(/\s*\/\/\s*/)[0].trim();
+  const isLegacySingleTitleMirror = Boolean(
+    explicitPrinted &&
+    explicitFlavor &&
+    explicitPrinted.toLowerCase() === explicitFlavorLower &&
+    (SINGLE_TITLE_UB_TO_ORACLE[explicitFlavorLower] || SINGLE_TITLE_UB_TO_ORACLE[explicitFlavorFrontLower])
+  );
+
+  // 1. Flavor-name skins WITH a subtitle bar (e.g. SLD #1040 "The Ball" -> subtitle "Fellwar Stone", Godzilla, Dracula):
+  //    List and sort under the official Oracle name, displaying the flavor title in the subtitle ("aka The Ball").
+  if (explicitFlavor && !isLegacySingleTitleMirror && explicitFlavorLower !== rawLower) {
+    const resolvedOracle = FLAVOR_NAME_TO_ORACLE[rawLower] || FLAVOR_NAME_TO_ORACLE[rawFrontLower] || getCanonicalCardName(rawName) || rawName;
+    return {
+      actualName: resolvedOracle,
+      displayName: resolvedOracle,
+      oracleName: resolvedOracle,
+      unofficialName: explicitFlavor,
+      hasAlternateName: true,
+      isFlavorVariant: true,
+      subtitle: `aka ${explicitFlavor}`,
+    };
+  }
+
+  // 2. Single-title printings WITHOUT a subtitle bar (Scryfall `printed_name`, e.g. "E. Honda, Sumo Champion"):
+  //    List and sort under the printed single title, with "as <Oracle Name>" as subtitle.
+  if (explicitPrinted && explicitPrinted.toLowerCase() !== rawLower) {
+    const printedLower = explicitPrinted.toLowerCase();
+    const printedFrontLower = printedLower.split(/\s*\/\/\s*/)[0].trim();
+    if (FLAVOR_NAME_TO_ORACLE[printedLower] || FLAVOR_NAME_TO_ORACLE[printedFrontLower]) {
+      const resolvedOracle = FLAVOR_NAME_TO_ORACLE[printedLower] || FLAVOR_NAME_TO_ORACLE[printedFrontLower] || rawName;
+      return {
+        actualName: resolvedOracle,
+        displayName: resolvedOracle,
+        oracleName: resolvedOracle,
+        unofficialName: explicitPrinted,
+        hasAlternateName: true,
+        isFlavorVariant: true,
+        subtitle: `aka ${explicitPrinted}`,
+      };
+    }
+    return {
+      actualName: explicitPrinted,
+      displayName: explicitPrinted,
+      oracleName: rawName,
+      unofficialName: explicitPrinted,
+      hasAlternateName: true,
+      isFlavorVariant: false,
+      subtitle: `as ${rawName}`,
+    };
+  }
 
   // Check canonical alias / reversible card
   const canonical = getCanonicalCardName(rawName);
@@ -808,15 +890,30 @@ export function getCardNames(card: any): CardNames {
     };
   }
 
-  // Check if rawName is a known unofficial/crossover name (e.g. "E. Honda, Sumo Champion")
-  if (UNOFFICIAL_TO_ORACLE[rawLower] || UNOFFICIAL_TO_ORACLE[rawFrontLower]) {
-    const oracleName = UNOFFICIAL_TO_ORACLE[rawLower] || UNOFFICIAL_TO_ORACLE[rawFrontLower];
+  // Check if rawName itself was saved as a known flavor-name skin (e.g. "The Ball", "Godzilla, King of the Monsters", "Count Dracula")
+  if (FLAVOR_NAME_TO_ORACLE[rawLower] || FLAVOR_NAME_TO_ORACLE[rawFrontLower]) {
+    const oracleName = FLAVOR_NAME_TO_ORACLE[rawLower] || FLAVOR_NAME_TO_ORACLE[rawFrontLower];
+    return {
+      actualName: oracleName,
+      displayName: oracleName,
+      oracleName,
+      unofficialName: rawName,
+      hasAlternateName: true,
+      isFlavorVariant: true,
+      subtitle: `aka ${rawName}`,
+    };
+  }
+
+  // Check if rawName is a known single-title unofficial/crossover name (e.g. "E. Honda, Sumo Champion")
+  if (SINGLE_TITLE_UB_TO_ORACLE[rawLower] || SINGLE_TITLE_UB_TO_ORACLE[rawFrontLower]) {
+    const oracleName = SINGLE_TITLE_UB_TO_ORACLE[rawLower] || SINGLE_TITLE_UB_TO_ORACLE[rawFrontLower];
     return {
       actualName: rawName,
       displayName: rawName,
       oracleName,
       unofficialName: rawName,
       hasAlternateName: true,
+      isFlavorVariant: false,
       subtitle: `as ${oracleName}`,
     };
   }
@@ -824,24 +921,29 @@ export function getCardNames(card: any): CardNames {
   // Check if rawName is a known Oracle name with a crossover counterpart in SLD or special promo
   if (ORACLE_TO_UNOFFICIAL[rawLower] || ORACLE_TO_UNOFFICIAL[rawFrontLower]) {
     const unofficial = ORACLE_TO_UNOFFICIAL[rawLower] || ORACLE_TO_UNOFFICIAL[rawFrontLower];
-    // If the set is Secret Lair or IKO Godzilla promo, the actual card is the unofficial version
-    if (setCode === 'sld' || setCode === 'iko') {
+    const isSingleTitleSld = setCode === 'sld' && Boolean(
+      SINGLE_TITLE_ORACLE_TO_UNOFFICIAL[rawLower] || SINGLE_TITLE_ORACLE_TO_UNOFFICIAL[rawFrontLower]
+    );
+    // Only single-title Secret Lair printings (no subtitle bar) display under the unofficial title
+    if (isSingleTitleSld) {
       return {
         actualName: unofficial,
         displayName: unofficial,
         oracleName: rawName,
         unofficialName: unofficial,
         hasAlternateName: true,
+        isFlavorVariant: false,
         subtitle: `as ${rawName}`,
       };
     }
-    // Otherwise show the official name with alternate note
+    // Otherwise list under official name with alternate note
     return {
       actualName: rawName,
       displayName: rawName,
       oracleName: rawName,
       unofficialName: unofficial,
       hasAlternateName: true,
+      isFlavorVariant: true,
       subtitle: `aka ${unofficial}`,
     };
   }

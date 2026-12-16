@@ -146,8 +146,8 @@ export function isSameCardVersionAndFinish(cardA: any, cardB: any): boolean {
   // 2. Direct Scryfall ID comparison (if both have valid Scryfall UUIDs)
   const scryA = String(cardA.scryfallId || cardA.scryfall_id || (isUuidString(cardA.id) ? cardA.id : '')).trim().toLowerCase();
   const scryB = String(cardB.scryfallId || cardB.scryfall_id || (isUuidString(cardB.id) ? cardB.id : '')).trim().toLowerCase();
-  if (scryA && scryB && scryA === scryB) {
-    return true;
+  if (scryA && scryB) {
+    return scryA === scryB;
   }
 
   // 3. Fast set code & collector number rejection before name resolution

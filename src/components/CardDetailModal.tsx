@@ -468,7 +468,10 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                         {names.actualName || displayCard.name}
                       </h2>
                       {names.hasAlternateName && names.subtitle && (
-                        <span className="text-xs text-slate-400 italic mt-0.5" title={`Official Oracle MTG rules name: ${names.oracleName}`}>
+                        <span
+                          className="text-xs text-slate-400 italic mt-0.5"
+                          title={names.isFlavorVariant ? `Flavor title: ${names.unofficialName}` : `Official Oracle MTG rules name: ${names.oracleName}`}
+                        >
                           {names.subtitle}
                         </span>
                       )}
@@ -605,17 +608,18 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                           <div className="flex-1 min-w-0">
                             {(() => {
                               const pNames = getCardNames(p);
+                              const printingAltTitle = pNames.hasAlternateName ? (pNames.unofficialName || pNames.actualName) : '';
                               return (
                                 <div className="space-y-0.5">
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="font-bold text-xs text-white truncate" title={pNames.hasAlternateName ? `${pNames.actualName} (${p.set_name || p.set.toUpperCase()})` : (p.set_name || p.set.toUpperCase())}>
-                                      {pNames.hasAlternateName ? pNames.actualName : (p.set_name || p.set.toUpperCase())}
+                                    <span className="font-bold text-xs text-white truncate" title={printingAltTitle ? `${printingAltTitle} (${p.set_name || p.set.toUpperCase()})` : (p.set_name || p.set.toUpperCase())}>
+                                      {printingAltTitle || (p.set_name || p.set.toUpperCase())}
                                     </span>
                                     <span className="text-[10px] font-mono font-bold text-slate-400 uppercase shrink-0">
                                       #{p.collector_number}
                                     </span>
                                   </div>
-                                  {pNames.hasAlternateName && (
+                                  {printingAltTitle && (
                                     <div className="text-[10px] text-slate-400 truncate">
                                       {p.set_name || p.set.toUpperCase()}
                                     </div>

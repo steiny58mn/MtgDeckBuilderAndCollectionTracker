@@ -40,7 +40,8 @@ import {
   Flame,
   ShieldAlert,
   Scroll,
-  Pencil
+  Pencil,
+  EyeOff
 } from 'lucide-react';
 import { CollectionCard, Deck, CardCondition, ScryfallCard, Binder } from '../types/mtg';
 import { getCardNames, getCanonicalCardName, normalizeCardQuotes } from '../utils/cardNameUtils';
@@ -96,6 +97,7 @@ interface PersistedBinderFilters {
   searchQuery: string;
   selectedRarity: string;
   selectedSet: string;
+  excludedSets: string[];
   selectedColor: string;
   selectedDeck: string;
   onlyFoil: boolean;
@@ -106,28 +108,54 @@ const DEFAULT_BINDER_FILTERS: PersistedBinderFilters = {
   searchQuery: '',
   selectedRarity: 'all',
   selectedSet: 'all',
+  excludedSets: [],
   selectedColor: 'all',
   selectedDeck: 'all',
   onlyFoil: false,
   selectedCategoryTab: 'all',
 };
 
+function getCollectionCardSetIdentity(c: CollectionCard): { key: string; code: string; name: string } {
+  const rawCode = (c.set || (c as any).set_code || (c as any).setCode || '').trim().toLowerCase();
+  const resolvedName = (
+    c.setName ||
+    c.set_name ||
+    (rawCode ? SetIconService.getSetName(rawCode) : '') ||
+    rawCode.toUpperCase()
+  ).trim();
+  const key = rawCode || resolvedName.toLowerCase();
+  return {
+    key,
+    code: rawCode.toUpperCase(),
+    name: resolvedName || rawCode.toUpperCase(),
+  };
+}
+
 function readPersistedBinderFilters(binderId?: string | null): PersistedBinderFilters {
   try {
     const raw = localStorage.getItem(`collection_filters_${binderId || 'all'}`);
-    if (!raw) return { ...DEFAULT_BINDER_FILTERS };
+    if (!raw) return { ...DEFAULT_BINDER_FILTERS, excludedSets: [] };
     const parsed = JSON.parse(raw);
     return {
       searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
       selectedRarity: VALID_RARITY_FILTERS.includes(parsed.selectedRarity) ? parsed.selectedRarity : 'all',
       selectedSet: typeof parsed.selectedSet === 'string' ? parsed.selectedSet : 'all',
+      excludedSets: Array.isArray(parsed.excludedSets)
+        ? Array.from(
+            new Set(
+              parsed.excludedSets
+                .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+                .map((s: string) => s.toLowerCase().trim())
+            )
+          )
+        : [],
       selectedColor: VALID_COLOR_FILTERS.includes(parsed.selectedColor) ? parsed.selectedColor : 'all',
       selectedDeck: typeof parsed.selectedDeck === 'string' ? parsed.selectedDeck : 'all',
       onlyFoil: Boolean(parsed.onlyFoil),
       selectedCategoryTab: typeof parsed.selectedCategoryTab === 'string' ? parsed.selectedCategoryTab : 'all',
     };
   } catch {
-    return { ...DEFAULT_BINDER_FILTERS };
+    return { ...DEFAULT_BINDER_FILTERS, excludedSets: [] };
   }
 }
 
@@ -197,6 +225,11 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const [searchQuery, setSearchQuery] = useState(() => initialFiltersRef.current!.searchQuery);
   const [selectedRarity, setSelectedRarity] = useState<string>(() => initialFiltersRef.current!.selectedRarity);
   const [selectedSet, setSelectedSet] = useState<string>(() => initialFiltersRef.current!.selectedSet);
+  const [excludedSets, setExcludedSets] = useState<string[]>(() => initialFiltersRef.current!.excludedSets);
+  const [isExcludeSetsOpen, setIsExcludeSetsOpen] = useState(false);
+  const [excludeSetSearch, setExcludeSetSearch] = useState('');
+  const excludeSetsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const excludeSetInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>(() => initialFiltersRef.current!.selectedColor);
   const [selectedDeck, setSelectedDeck] = useState<string>(() => initialFiltersRef.current!.selectedDeck);
   const [onlyFoil, setOnlyFoil] = useState<boolean>(() => initialFiltersRef.current!.onlyFoil);
@@ -287,12 +320,39 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       setSearchQuery(next.searchQuery);
       setSelectedRarity(next.selectedRarity);
       setSelectedSet(next.selectedSet);
+      setExcludedSets(next.excludedSets);
       setSelectedColor(next.selectedColor);
       setSelectedDeck(next.selectedDeck);
       setOnlyFoil(next.onlyFoil);
       setSelectedCategoryTab(next.selectedCategoryTab);
+      setIsExcludeSetsOpen(false);
     }
   }, [currentFilterBinderId]);
+
+  useEffect(() => {
+    if (!isExcludeSetsOpen) {
+      setExcludeSetSearch('');
+      return;
+    }
+    const timer = setTimeout(() => excludeSetInputRef.current?.focus(), 30);
+    const handleOutside = (e: MouseEvent) => {
+      if (excludeSetsPopoverRef.current && !excludeSetsPopoverRef.current.contains(e.target as Node)) {
+        setIsExcludeSetsOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsExcludeSetsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isExcludeSetsOpen]);
 
   // Persist current binder's filters across refreshes
   useEffect(() => {
@@ -302,6 +362,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         searchQuery,
         selectedRarity,
         selectedSet,
+        excludedSets,
         selectedColor,
         selectedDeck,
         onlyFoil,
@@ -314,6 +375,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     searchQuery,
     selectedRarity,
     selectedSet,
+    excludedSets,
     selectedColor,
     selectedDeck,
     onlyFoil,
@@ -461,6 +523,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     const map = new Map<string, {
       nameLower: string;
       setLower: string;
+      setKey: string;
+      setNameLower: string;
       notesLower: string;
       colors: string[];
       colorGroup: 'W' | 'U' | 'B' | 'R' | 'G' | 'multi' | 'colorless' | 'land';
@@ -469,6 +533,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     for (const c of binderFilteredCollection) {
       const names = getCardNames(c);
       const effectiveColors = getCardEffectiveColors(c as any);
+      const setIdentity = getCollectionCardSetIdentity(c);
       const uniqueColors = Array.from(
         new Set(
           effectiveColors
@@ -479,6 +544,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       map.set(c.id, {
         nameLower: `${names.actualName} ${names.oracleName} ${names.unofficialName || ''} ${c.name}`.toLowerCase(),
         setLower: (c.setName || c.set || '').toLowerCase(),
+        setKey: setIdentity.key,
+        setNameLower: setIdentity.name.toLowerCase(),
         notesLower: (c.notes || '').toLowerCase(),
         colors: uniqueColors,
         colorGroup: getCardColorGroup(c as any),
@@ -646,13 +713,66 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     return Array.from(setNames).sort();
   }, [binderFilteredCollection]);
 
+  const availableSetEntries = useMemo(() => {
+    const map = new Map<string, { key: string; code: string; name: string; count: number }>();
+    for (const c of binderFilteredCollection) {
+      const { key, code, name } = getCollectionCardSetIdentity(c);
+      if (!key) continue;
+      const existing = map.get(key);
+      const qty = c.quantity || 1;
+      if (existing) {
+        existing.count += qty;
+        if (!existing.code && code) existing.code = code;
+        if (existing.name === existing.code && name && name !== existing.code) {
+          existing.name = name;
+        }
+      } else {
+        map.set(key, { key, code, name, count: qty });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [binderFilteredCollection]);
+
+  const excludedSetSet = useMemo(() => new Set(excludedSets), [excludedSets]);
+
+  const unstableAndConspiracyKeys = useMemo(() => {
+    return availableSetEntries
+      .filter((entry) => {
+        const lower = entry.name.toLowerCase();
+        return (
+          entry.key === 'ust' ||
+          entry.key === 'cns' ||
+          entry.key === 'cn2' ||
+          lower.includes('unstable') ||
+          lower.includes('conspiracy')
+        );
+      })
+      .map((entry) => entry.key);
+  }, [availableSetEntries]);
+
+  const allUnstableAndConspiracyExcluded =
+    unstableAndConspiracyKeys.length > 0 &&
+    unstableAndConspiracyKeys.every((k) => excludedSetSet.has(k));
+
+  const excludedSetEntries = useMemo(() => {
+    if (excludedSetSet.size === 0) return [];
+    return availableSetEntries.filter(
+      (e) => excludedSetSet.has(e.key) || excludedSetSet.has(e.name.toLowerCase())
+    );
+  }, [availableSetEntries, excludedSetSet]);
+
+  const excludedHiddenCardCount = useMemo(
+    () => excludedSetEntries.reduce((sum, e) => sum + e.count, 0),
+    [excludedSetEntries]
+  );
+
   // Deferred search query to prevent keyboard lag while typing
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Reset displayLimit whenever filters or sort criteria change
   useEffect(() => {
     setDisplayLimit(INITIAL_PAGE_SIZE);
-  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, selectedDeck, onlyFoil, sortBy, selectedCategoryTab]);
+  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, excludedSets, selectedColor, selectedDeck, onlyFoil, sortBy, selectedCategoryTab]);
 
   // Fast filtered cards (memoized using pre-indexed search strings)
   const filteredCards = useMemo(() => {
@@ -668,6 +788,11 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
       if (selectedRarity !== 'all' && item.rarity !== selectedRarity) return false;
       if (selectedSet !== 'all' && item.setName !== selectedSet && item.set !== selectedSet) return false;
+      if (excludedSetSet.size > 0 && idx) {
+        if (excludedSetSet.has(idx.setKey) || excludedSetSet.has(idx.setNameLower)) {
+          return false;
+        }
+      }
       if (selectedColor !== 'all' && idx) {
         if (selectedColor === 'land') {
           if (idx.colorGroup !== 'land') return false;
@@ -693,7 +818,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
       return true;
     });
-  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, selectedColor, selectedDeck, crossDeckUsageMap, deckCardNamesMap, onlyFoil]);
+  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, excludedSetSet, selectedColor, selectedDeck, crossDeckUsageMap, deckCardNamesMap, onlyFoil]);
 
 
 
@@ -1034,6 +1159,10 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           setSelectedSet('all');
           relaxedAny = true;
         }
+        if (excludedSetSet.size > 0 && idx && (excludedSetSet.has(idx.setKey) || excludedSetSet.has(idx.setNameLower))) {
+          setExcludedSets((prev) => prev.filter((k) => k !== idx.setKey && k !== idx.setNameLower));
+          relaxedAny = true;
+        }
         if (selectedColor !== 'all' && idx) {
           const colorMatches =
             selectedColor === 'land'
@@ -1127,6 +1256,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     deferredSearchQuery,
     selectedRarity,
     selectedSet,
+    excludedSetSet,
     selectedColor,
     selectedDeck,
     onlyFoil,
@@ -1160,8 +1290,68 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const updateSet = useCallback((val: string) => {
     startTransition(() => {
       setSelectedSet(val);
+      if (val !== 'all') {
+        const lowerVal = val.toLowerCase();
+        const matchingEntry = availableSetEntries.find(
+          (e) => e.name.toLowerCase() === lowerVal || e.key === lowerVal
+        );
+        setExcludedSets((prev) =>
+          prev.filter(
+            (k) =>
+              k !== lowerVal &&
+              (!matchingEntry || (k !== matchingEntry.key && k !== matchingEntry.name.toLowerCase()))
+          )
+        );
+      }
+    });
+  }, [startTransition, availableSetEntries]);
+
+  const updateExcludedSets = useCallback((vals: string[]) => {
+    startTransition(() => {
+      setExcludedSets(Array.from(new Set(vals.map((v) => v.toLowerCase().trim()).filter(Boolean))));
     });
   }, [startTransition]);
+
+  const toggleExcludedSet = useCallback((entry: { key: string; name: string }) => {
+    startTransition(() => {
+      setExcludedSets((prev) => {
+        const isAlready = prev.includes(entry.key) || prev.includes(entry.name.toLowerCase());
+        if (isAlready) {
+          return prev.filter((k) => k !== entry.key && k !== entry.name.toLowerCase());
+        }
+        if (selectedSet !== 'all') {
+          const selLower = selectedSet.toLowerCase();
+          if (selLower === entry.key || selLower === entry.name.toLowerCase()) {
+            setSelectedSet('all');
+          }
+        }
+        return [...prev, entry.key];
+      });
+    });
+  }, [startTransition, selectedSet]);
+
+  const toggleUnstableAndConspiracy = useCallback(() => {
+    if (unstableAndConspiracyKeys.length === 0) return;
+    startTransition(() => {
+      setExcludedSets((prev) => {
+        const keySet = new Set(unstableAndConspiracyKeys);
+        const allHidden = unstableAndConspiracyKeys.every((k) => prev.includes(k));
+        if (allHidden) {
+          return prev.filter((k) => !keySet.has(k));
+        }
+        if (selectedSet !== 'all') {
+          const selLower = selectedSet.toLowerCase();
+          const matching = availableSetEntries.find(
+            (e) => e.name.toLowerCase() === selLower || e.key === selLower
+          );
+          if (matching && keySet.has(matching.key)) {
+            setSelectedSet('all');
+          }
+        }
+        return Array.from(new Set([...prev, ...unstableAndConspiracyKeys]));
+      });
+    });
+  }, [startTransition, unstableAndConspiracyKeys, availableSetEntries, selectedSet]);
 
   const updateColor = useCallback((val: string) => {
     startTransition(() => {
@@ -1802,12 +1992,195 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               value={selectedSet}
               onChange={(e) => updateSet(e.target.value)}
               className="bg-slate-950 border border-slate-800 rounded-lg px-2 sm:px-2.5 py-1.5 text-slate-300 focus:outline-none max-w-[105px] sm:max-w-[120px] truncate shrink-0"
+              aria-label="Include set"
+              title="Show only cards from a specific set"
             >
               <option value="all">All Sets</option>
               {availableSets.map(set => (
                 <option key={set} value={set}>{set}</option>
               ))}
             </select>
+
+            {/* Exclude Sets Dropdown Popover */}
+            <div className="relative shrink-0" ref={excludeSetsPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setIsExcludeSetsOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                  excludedSets.length > 0
+                    ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80 font-semibold'
+                    : isExcludeSetsOpen
+                      ? 'bg-slate-800 border-slate-700 text-slate-100'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                }`}
+                aria-expanded={isExcludeSetsOpen}
+                aria-label="Exclude sets from binder view"
+                title={
+                  excludedSetEntries.length > 0
+                    ? `Excluding: ${excludedSetEntries.map((e) => e.name).join(', ')}`
+                    : 'Filter out specific sets (e.g. Unstable, Conspiracy)'
+                }
+              >
+                <EyeOff className={`w-3.5 h-3.5 ${excludedSets.length > 0 ? 'text-rose-400' : 'text-slate-400'}`} />
+                <span>
+                  {excludedSets.length > 0
+                    ? `Hide ${excludedSets.length} ${excludedSets.length === 1 ? 'Set' : 'Sets'}`
+                    : 'Exclude Sets'}
+                </span>
+                <ChevronDown className={`w-3 h-3 transition-transform ${isExcludeSetsOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {isExcludeSetsOpen && (
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-72 sm:w-80 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl z-40 overflow-hidden">
+                  <div className="px-3 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <EyeOff className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Filter Out Sets</span>
+                    </span>
+                    {excludedSets.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateExcludedSets([])}
+                        className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                      >
+                        Show all sets
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="p-2.5 border-b border-slate-800/80 space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        ref={excludeSetInputRef}
+                        type="text"
+                        value={excludeSetSearch}
+                        onChange={(e) => setExcludeSetSearch(e.target.value)}
+                        placeholder="Search sets (e.g. Unstable, Conspiracy)..."
+                        className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500/70 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                      />
+                      {excludeSetSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setExcludeSetSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
+                          aria-label="Clear set filter search"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {unstableAndConspiracyKeys.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleUnstableAndConspiracy}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          allUnstableAndConspiracyExcluded
+                            ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {allUnstableAndConspiracyExcluded
+                            ? 'Unstable & Conspiracy Hidden'
+                            : 'Hide Unstable & Conspiracy'}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                          {allUnstableAndConspiracyExcluded ? 'Click to show' : `${unstableAndConspiracyKeys.length} ${unstableAndConspiracyKeys.length === 1 ? 'set' : 'sets'}`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/50">
+                    {(() => {
+                      const q = excludeSetSearch.trim().toLowerCase();
+                      const filteredEntries = availableSetEntries.filter((entry) => {
+                        if (!q) return true;
+                        return (
+                          entry.name.toLowerCase().includes(q) ||
+                          entry.code.toLowerCase().includes(q)
+                        );
+                      });
+                      const orderedEntries = [...filteredEntries].sort((a, b) => {
+                        const aEx = excludedSetSet.has(a.key) || excludedSetSet.has(a.name.toLowerCase());
+                        const bEx = excludedSetSet.has(b.key) || excludedSetSet.has(b.name.toLowerCase());
+                        if (aEx !== bEx) return aEx ? -1 : 1;
+                        return a.name.localeCompare(b.name);
+                      });
+
+                      if (orderedEntries.length === 0) {
+                        return (
+                          <div className="py-6 px-3 text-center text-xs text-slate-500">
+                            No sets in this binder match &ldquo;{excludeSetSearch.trim()}&rdquo;.
+                          </div>
+                        );
+                      }
+
+                      return orderedEntries.map((entry) => {
+                        const isExcluded =
+                          excludedSetSet.has(entry.key) ||
+                          excludedSetSet.has(entry.name.toLowerCase());
+                        return (
+                          <label
+                            key={entry.key}
+                            className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer transition-colors ${
+                              isExcluded ? 'bg-rose-950/25 hover:bg-rose-950/40' : 'hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isExcluded}
+                              onChange={() => toggleExcludedSet(entry)}
+                              className="rounded border-slate-700 bg-slate-950 text-rose-500 focus:ring-0 shrink-0"
+                            />
+                            <SetIcon
+                              setCode={entry.code}
+                              setName={entry.name}
+                              className="w-4 h-4 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                              <span
+                                className={`text-xs truncate ${
+                                  isExcluded ? 'text-rose-200 line-through decoration-rose-400/70' : 'text-slate-200'
+                                }`}
+                                title={entry.name}
+                              >
+                                {entry.name}
+                              </span>
+                              {entry.code && (
+                                <span className="text-[10px] font-mono uppercase text-slate-500 shrink-0">
+                                  {entry.code}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-500 tabular-nums shrink-0">
+                              {entry.count}
+                            </span>
+                          </label>
+                        );
+                      });
+                    })()}
+                  </div>
+
+                  <div className="px-3 py-2 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      {excludedSetEntries.length > 0
+                        ? `Hiding ${excludedHiddenCardCount} ${excludedHiddenCardCount === 1 ? 'card' : 'cards'}`
+                        : 'Select sets to hide'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsExcludeSetsOpen(false)}
+                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             {/* Color Filter */}
             <select
               value={selectedColor}
@@ -1917,6 +2290,36 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Active Excluded Sets Bar */}
+        {excludedSetEntries.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-800/60 text-[11px]">
+            <span className="text-slate-400 flex items-center gap-1 mr-0.5">
+              <EyeOff className="w-3 h-3 text-rose-400" />
+              <span>Hiding sets:</span>
+            </span>
+            {excludedSetEntries.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={() => toggleExcludedSet(entry)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 transition-colors cursor-pointer"
+                title={`Click to show ${entry.name} cards again`}
+              >
+                <SetIcon setCode={entry.code} setName={entry.name} className="w-3 h-3 shrink-0" />
+                <span className="truncate max-w-[150px]">{entry.name}</span>
+                <X className="w-3 h-3 text-rose-400 shrink-0" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => updateExcludedSets([])}
+              className="text-slate-400 hover:text-emerald-300 underline ml-1 cursor-pointer"
+            >
+              Show all
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Cards Display */}
@@ -2064,14 +2467,14 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                           <span
                                             onClick={() => onSelectCard(cardToScryfallCard(card))}
                                             className="text-xs font-semibold text-slate-200 hover:text-emerald-400 cursor-pointer break-words leading-tight block"
-                                            title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : names.actualName}
+                                            title={names.hasAlternateName ? (names.isFlavorVariant ? `${names.actualName} (aka ${names.unofficialName})` : `${names.actualName} (Oracle: ${names.oracleName})`) : names.actualName}
                                           >
                                             {names.actualName}
                                           </span>
                                           {names.hasAlternateName && names.subtitle && (
                                             <span
                                               className="text-[10px] text-slate-400 italic truncate block"
-                                              title={`Official Oracle name: ${names.oracleName}`}
+                                              title={names.isFlavorVariant ? `Flavor title: ${names.unofficialName}` : `Official Oracle name: ${names.oracleName}`}
                                             >
                                               {names.subtitle}
                                             </span>
@@ -2430,7 +2833,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                           ? 'text-fuchsia-200 group-hover/row:text-amber-200'
                                           : 'text-slate-100 group-hover/row:text-emerald-400'
                                       }`}
-                                      title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : names.actualName}
+                                      title={names.hasAlternateName ? (names.isFlavorVariant ? `${names.actualName} (aka ${names.unofficialName})` : `${names.actualName} (Oracle: ${names.oracleName})`) : names.actualName}
                                     >
                                       {names.actualName}
                                     </span>
@@ -2469,9 +2872,33 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                     {(() => {
                                       const frontT = getCardFrontTypeLine(card);
                                       const rawType = (card.type_line || '').trim();
-                                      const displayType = (rawType && rawType.toLowerCase() !== 'no card type found')
+                                      const cachedCard = getCardFromLocalCache(card.scryfallId || card.name);
+                                      const cachedTypeLine = (
+                                        cachedCard?.card_faces?.[0]?.type_line ||
+                                        cachedCard?.type_line ||
+                                        ''
+                                      ).trim();
+                                      const rawLower = rawType.toLowerCase();
+                                      const isRawGenericOrMissing =
+                                        !rawType ||
+                                        rawLower === 'no card type found' ||
+                                        rawLower === 'card' ||
+                                        (rawLower === 'creature' && frontT !== 'creature') ||
+                                        (frontT.includes('legendary') && !rawLower.includes('legendary'));
+                                      const formatTypeTitle = (t: string) =>
+                                        t
+                                          .split('—')[0]
+                                          .trim()
+                                          .split(/\s+/)
+                                          .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+                                          .join(' ');
+                                      const displayType = !isRawGenericOrMissing
                                         ? rawType.split('—')[0].trim()
-                                        : (frontT ? (frontT.charAt(0).toUpperCase() + frontT.slice(1)).split('—')[0].trim() : '');
+                                        : cachedTypeLine && !['no card type found', 'card'].includes(cachedTypeLine.toLowerCase())
+                                          ? cachedTypeLine.split('—')[0].trim()
+                                          : frontT
+                                            ? formatTypeTitle(frontT)
+                                            : '';
                                       return displayType ? (
                                         <span className="text-xs text-slate-400 hidden md:inline truncate">
                                           · {displayType}
@@ -2485,7 +2912,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                       onMouseMove={onImageMouseMove}
                                       onMouseLeave={onImageMouseLeave}
                                       className="text-xs text-slate-400 italic truncate self-start"
-                                      title={`Official Oracle name: ${names.oracleName}`}
+                                      title={names.isFlavorVariant ? `Flavor title: ${names.unofficialName}` : `Official Oracle name: ${names.oracleName}`}
                                     >
                                       {names.subtitle}
                                     </span>
@@ -2680,6 +3107,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               searchQuery.trim() ||
               selectedRarity !== 'all' ||
               selectedSet !== 'all' ||
+              excludedSets.length > 0 ||
               selectedColor !== 'all' ||
               selectedDeck !== 'all' ||
               onlyFoil
@@ -2691,7 +3119,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 </h3>
                 <p className="text-xs max-w-sm mx-auto text-slate-500">
                   {hasActiveFilters
-                    ? 'Try adjusting or clearing your search and color, deck, set, rarity, or foil filters.'
+                    ? 'Try adjusting or clearing your search and color, deck, set, excluded sets, rarity, or foil filters.'
                     : 'Search cards and click "Add to Collection" to catalog your physical or digital Magic cards.'}
                 </p>
                 {hasActiveFilters ? (
@@ -2701,6 +3129,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       setSearchQuery('');
                       updateRarity('all');
                       updateSet('all');
+                      updateExcludedSets([]);
                       updateColor('all');
                       updateDeckFilter('all');
                       updateOnlyFoil(false);

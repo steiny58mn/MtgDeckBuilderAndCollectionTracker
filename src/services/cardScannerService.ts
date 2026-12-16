@@ -451,11 +451,9 @@ export async function lookupExactScryfallCard(
             if (specJson && specJson.id) {
               const specNorm = normalizeFrostpointCard(specJson);
               specNorm.printed_name = mapping.actualName;
-              specNorm.flavor_name = mapping.actualName;
               const paper = await resolvePaperCard(specNorm);
               if (paper) {
                 paper.printed_name = mapping.actualName;
-                paper.flavor_name = mapping.actualName;
                 return paper;
               }
             }
@@ -482,11 +480,9 @@ export async function lookupExactScryfallCard(
           if (specJson && specJson.id) {
             const specNorm = normalizeFrostpointCard(specJson);
             specNorm.printed_name = specMapping.actualName;
-            specNorm.flavor_name = specMapping.actualName;
             const paper = await resolvePaperCard(specNorm);
             if (paper) {
               paper.printed_name = specMapping.actualName;
-              paper.flavor_name = specMapping.actualName;
               return paper;
             }
           }
@@ -525,7 +521,6 @@ export async function lookupExactScryfallCard(
               const printKey = `${norm.set}:${norm.collector_number}`.toLowerCase();
               if (SPECIFIC_PRINTING_MAP[printKey]) {
                 norm.printed_name = SPECIFIC_PRINTING_MAP[printKey].actualName;
-                norm.flavor_name = SPECIFIC_PRINTING_MAP[printKey].actualName;
               }
 
               // CRITICAL: If expected cardName was provided, VERIFY that the card matches!
@@ -610,9 +605,8 @@ export async function lookupExactScryfallCard(
               if (bothMatch) {
                 const paper = await resolvePaperCard(bothMatch);
                 if (paper) {
-                  if (oracleName && paper.set === 'sld') {
+                  if (oracleName && paper.set === 'sld' && !paper.flavor_name) {
                     paper.printed_name = cleanName;
-                    paper.flavor_name = cleanName;
                   }
                   return paper;
                 }
@@ -678,8 +672,9 @@ export async function lookupExactScryfallCard(
               if (crossoverPrint) {
                 const paper = await resolvePaperCard(crossoverPrint);
                 if (paper) {
-                  paper.printed_name = cleanName;
-                  paper.flavor_name = cleanName;
+                  if (!paper.flavor_name) {
+                    paper.printed_name = cleanName;
+                  }
                   return paper;
                 }
               }
@@ -689,9 +684,8 @@ export async function lookupExactScryfallCard(
             if (cards.length > 0) {
               const paper = await resolvePaperCard(cards[0]);
               if (paper) {
-                if (oracleName && paper.set === 'sld') {
+                if (oracleName && paper.set === 'sld' && !paper.flavor_name) {
                   paper.printed_name = cleanName;
-                  paper.flavor_name = cleanName;
                 }
                 return paper;
               }
@@ -1771,10 +1765,15 @@ Respond ONLY with a valid, raw JSON object:
     throw err;
   }
 
-  // If Scryfall matched under official rules name but image identified a printed/unofficial title (e.g. "Ryu, World Warrior", "Rick, Steadfast Leader", "Xenk, Paladin Unbroken"), preserve it!
-  if (detectedName && detectedName.toLowerCase() !== matchedCard.name.toLowerCase()) {
+  // If Scryfall matched under official rules name and this printing has no flavor_name subtitle, preserve printed single title (e.g. "Ryu, World Warrior", "Rick, Steadfast Leader").
+  if (
+    detectedName &&
+    detectedName.toLowerCase() !== matchedCard.name.toLowerCase() &&
+    !matchedCard.flavor_name &&
+    !matchedCard.card_faces?.[0]?.flavor_name &&
+    !matchedCard.printed_name
+  ) {
     matchedCard.printed_name = detectedName;
-    matchedCard.flavor_name = detectedName;
   }
 
   return {

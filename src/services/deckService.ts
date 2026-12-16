@@ -154,9 +154,11 @@ export function normalizeCard(card: any): DeckCard {
   const isConspiracy = isConspiracyCardName(card.name);
   const knownType = getKnownCardType(card.name);
 
-  let typeLine = !isInvalidCardType(rawType)
+  const isRawGenericCreature = rawType.trim().toLowerCase() === 'creature' && (card.name || '').toLowerCase().trim() !== 'nameless race';
+  const rawTypeMissingLegendary = Boolean(knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'));
+  let typeLine = (!isInvalidCardType(rawType) && !isRawGenericCreature && !rawTypeMissingLegendary)
     ? rawType
-    : (!isInvalidCardType(cached?.type_line) ? cached.type_line : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line) ? cached.card_faces[0].type_line : (knownType || (isBasic ? 'Basic Land' : ''))));
+    : (!isInvalidCardType(cached?.type_line) ? cached.type_line : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line) ? cached.card_faces[0].type_line : (knownType || rawType || (isBasic ? 'Basic Land' : ''))));
   if (isConspiracy) {
     typeLine = 'Conspiracy';
   }
@@ -348,13 +350,15 @@ export function normalizeBinderCard(card: any): CollectionCard {
   const scryfallId = card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '';
 
   const rawType = card.type_line || card.typeLine || card.TypeLine || '';
-  let typeLine = !isInvalidCardType(rawType)
+  const isRawGenericCreature = rawType.trim().toLowerCase() === 'creature' && (card.name || '').toLowerCase().trim() !== 'nameless race';
+  const rawTypeMissingLegendary = Boolean(knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'));
+  let typeLine = (!isInvalidCardType(rawType) && !isRawGenericCreature && !rawTypeMissingLegendary)
     ? rawType
     : (!isInvalidCardType(cached?.type_line)
       ? cached?.type_line
       : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line)
         ? cached?.card_faces?.[0]?.type_line
-        : (knownType || (isBasic ? 'Basic Land' : ''))));
+        : (knownType || rawType || (isBasic ? 'Basic Land' : ''))));
   if (isConspiracy) {
     typeLine = 'Conspiracy';
   }
@@ -579,7 +583,8 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
   const allCards = bindersToEnrich.flatMap((b) => b.cards || []);
   const cardsNeedingEnrichment = allCards.filter((c) => {
     const rawType = c.type_line || c.typeLine || '';
-    const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType);
+    const isGenericCreature = rawType.trim().toLowerCase() === 'creature' && (c.name || '').toLowerCase().trim() !== 'nameless race';
+    const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType) && !isGenericCreature;
     const hasColorOrMana = Boolean((c.mana_cost || c.manaCost || '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
     const isLand = isCardLand(c);
     const hasSet = Boolean((c.set || '').trim());
@@ -654,20 +659,29 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
             : (c.color_identity || []);
           const isGc = isCardGamechanger(matched);
 
-          const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
+          const isGenericCreature = (c.type_line || '').trim().toLowerCase() === 'creature' && (c.name || '').toLowerCase().trim() !== 'nameless race';
+          const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || isGenericCreature || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
           const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
           const matchedColsNorm = sortWUBRG(colors).join(',');
           const colorMismatch = existingColsNorm !== matchedColsNorm;
           const manaMismatch = (!c.mana_cost || !c.manaCost) && Boolean(manaCost);
           const oracleMismatch = !c.oracle_text && Boolean(matched.oracle_text || matched.card_faces?.[0]?.oracle_text);
           const rarityMismatch = Boolean(matched.rarity && c.rarity !== matched.rarity);
+          const flavorMismatch = Boolean(matched.flavor_name && !c.flavor_name && !c.flavorName);
+          const printedMismatch = Boolean(matched.printed_name && !c.printed_name && !c.printedName);
 
-          if (typeMismatch || colorMismatch || manaMismatch || oracleMismatch || rarityMismatch) {
+          if (typeMismatch || colorMismatch || manaMismatch || oracleMismatch || rarityMismatch || flavorMismatch || printedMismatch) {
             binderChanged = true;
             totalEnriched++;
+            const nextFlavor = c.flavor_name || c.flavorName || matched.flavor_name;
+            const nextPrinted = c.printed_name || c.printedName || matched.printed_name;
             return {
               ...c,
               // Strictly preserve card's version / set / printing - NEVER touch or overwrite edition attributes!
+              printed_name: nextPrinted,
+              printedName: nextPrinted,
+              flavor_name: nextFlavor,
+              flavorName: nextFlavor,
               rarity: (matched.rarity as any) || c.rarity || 'common',
               type_line: typeLine,
               typeLine,
@@ -2421,10 +2435,14 @@ export class DeckService {
   private static mergeBinderCardsThreeWay(
     baseCards: CollectionCard[],
     localCards: CollectionCard[],
-    remoteCards: CollectionCard[]
+    remoteCards: CollectionCard[],
+    options?: { unknownBase?: boolean }
   ): CollectionCard[] {
+    const unknownBase = Boolean(options?.unknownBase);
     const baseById = new Map<string, CollectionCard>();
-    for (const c of baseCards) baseById.set(c.id, c);
+    if (!unknownBase) {
+      for (const c of baseCards) baseById.set(c.id, c);
+    }
 
     const localById = new Map<string, CollectionCard>();
     for (const c of localCards) localById.set(c.id, c);
@@ -2513,9 +2531,11 @@ export class DeckService {
           const pairedLocal = matchingLocalNew?.find((cand) => !consumedLocalIds.has(cand.id));
           if (pairedLocal) {
             consumedLocalIds.add(pairedLocal.id);
+            const rQty = r.quantity || 1;
+            const lQty = pairedLocal.quantity || 1;
             merged.push({
               ...r,
-              quantity: (r.quantity || 1) + (pairedLocal.quantity || 1),
+              quantity: unknownBase ? Math.max(rQty, lQty) : (rQty + lQty),
               notes: pairedLocal.notes || r.notes,
               acquiredPrice: pairedLocal.acquiredPrice ?? r.acquiredPrice,
               currentPriceUsd: pairedLocal.currentPriceUsd ?? r.currentPriceUsd,
@@ -2543,11 +2563,17 @@ export class DeckService {
     return merged;
   }
 
-  private static mergeBinderThreeWay(base: Binder, local: Binder, remote: Binder): Binder {
+  private static mergeBinderThreeWay(
+    base: Binder,
+    local: Binder,
+    remote: Binder,
+    options?: { unknownBase?: boolean }
+  ): Binder {
     const mergedCards = this.mergeBinderCardsThreeWay(
       base.cards || [],
       local.cards || [],
-      remote.cards || []
+      remote.cards || [],
+      options
     );
     const name =
       (local.name || '') !== (base.name || '')
@@ -2607,6 +2633,9 @@ export class DeckService {
 
     for (const incoming of incomingBinders) {
       if (!incoming?.id) continue;
+      // Capture the previous synced baseline BEFORE updating it so pending local edits
+      // are diffed against what this tab originally started from, not against incoming itself.
+      const prevBase = this.lastSyncedRemoteBinders.get(incoming.id);
       if (isRemoteConfirmed) {
         this.lastSyncedRemoteBinders.set(incoming.id, this.cloneBinderSnapshot(incoming));
       }
@@ -2618,13 +2647,14 @@ export class DeckService {
       } else {
         const localBinder = nextBinders[localIdx];
         if (this.hasPendingBinderSave(incoming.id)) {
-          const base = this.lastSyncedRemoteBinders.get(incoming.id);
-          const merged = base
-            ? this.mergeBinderThreeWay(base, localBinder, incoming)
+          const merged = prevBase
+            ? this.mergeBinderThreeWay(prevBase, localBinder, incoming)
             : {
                 ...incoming,
                 ...localBinder,
-                cards: this.mergeBinderCardsThreeWay([], localBinder.cards || [], incoming.cards || []),
+                cards: this.mergeBinderCardsThreeWay([], localBinder.cards || [], incoming.cards || [], {
+                  unknownBase: true,
+                }),
                 updatedAt: Math.max(localBinder.updatedAt || 0, incoming.updatedAt || 0),
               };
           merged.cardCount = (merged.cards || []).reduce((acc, c) => acc + (c.quantity || 1), 0);
@@ -2784,7 +2814,7 @@ export class DeckService {
           const timer = this.binderRemoteSaveTimers.get(id);
           if (timer) clearTimeout(timer);
           this.binderRemoteSaveTimers.delete(id);
-          void this.flushRemoteBinderSave(id, { skipRemoteMerge: true });
+          void this.flushRemoteBinderSave(id);
         }
       }
     };
@@ -2824,7 +2854,7 @@ export class DeckService {
       if (!cards || cards.length === 0) continue;
       for (let j = 0; j < cards.length; j++) {
         const c = cards[j];
-        if (c.binderId) {
+        if (c.binderId === b.id) {
           result.push(c);
         } else {
           result.push({ ...c, binderId: b.id });
@@ -3390,7 +3420,7 @@ export class DeckService {
 
         // Check for concurrent remote edits from another tab/device before overwriting the binder
         const baseBinder = this.lastSyncedRemoteBinders.get(binderId);
-        if (!options?.skipRemoteMerge && baseBinder && AuthService.isLoggedIn()) {
+        if (!options?.skipRemoteMerge && AuthService.isLoggedIn()) {
           try {
             const remoteResult = await fetchRemoteBindersResult();
             if (remoteResult.ok) {
@@ -3400,8 +3430,14 @@ export class DeckService {
                 // Re-read in-memory state in case user interacted while remote GET was in flight
                 latestBinder = this.inMemoryBinders.find((b) => b.id === binderId) || latestBinder;
 
-                if (this.haveBindersChanged(baseBinder, remoteBinder)) {
-                  const merged = this.mergeBinderThreeWay(baseBinder, latestBinder, remoteBinder);
+                const shouldMergeWithBase = Boolean(baseBinder && this.haveBindersChanged(baseBinder, remoteBinder));
+                const shouldMergeWithoutBase = Boolean(!baseBinder && this.haveBindersChanged(latestBinder, remoteBinder));
+                if (shouldMergeWithBase || shouldMergeWithoutBase) {
+                  const merged = baseBinder
+                    ? this.mergeBinderThreeWay(baseBinder, latestBinder, remoteBinder)
+                    : this.mergeBinderThreeWay({ ...remoteBinder, cards: [] }, latestBinder, remoteBinder, {
+                        unknownBase: true,
+                      });
                   latestBinder = merged;
                   const idx = this.inMemoryBinders.findIndex((b) => b.id === binderId);
                   if (idx >= 0) {

@@ -252,14 +252,14 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
             onMouseMove={(e) => onCardHoverMove(card, e.clientX, e.clientY)}
             onMouseLeave={onCardHoverLeave}
             className="text-xs font-semibold text-slate-200 line-clamp-1 hover:text-fuchsia-400 cursor-pointer"
-            title={names.hasAlternateName ? `${names.actualName} (Oracle: ${names.oracleName})` : displayName}
+            title={names.hasAlternateName ? (names.isFlavorVariant ? `${names.actualName} (aka ${names.unofficialName})` : `${names.actualName} (Oracle: ${names.oracleName})`) : displayName}
           >
             {displayName}
           </h4>
           {names.hasAlternateName && names.subtitle && !isFlipped && (
             <div
               className="text-[10px] text-slate-400 italic truncate"
-              title={`Official Oracle name: ${names.oracleName}`}
+              title={names.isFlavorVariant ? `Flavor title: ${names.unofficialName}` : `Official Oracle name: ${names.oracleName}`}
             >
               {names.subtitle}
             </div>
