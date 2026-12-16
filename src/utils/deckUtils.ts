@@ -970,15 +970,85 @@ export function isCardLand(card?: {
 }
 
 /**
+ * Returns true when a card is a single-face multi-half card (Split, Fuse, Aftermath, Room)
+ * whose color and mana cost are the union of both halves on the front face,
+ * rather than a double-faced card (MDFC/Transform) or Adventure.
+ */
+export function isSplitLayoutCard(
+  card: {
+    layout?: string;
+    type_line?: string;
+    typeLine?: string;
+    mana_cost?: string;
+    manaCost?: string;
+    backImageUrl?: string;
+    card_faces?: Array<{ image_uris?: any; type_line?: string }>;
+  },
+  cached?: any
+): boolean {
+  const layout = (card.layout || cached?.layout || '').toLowerCase();
+  if (layout === 'split') return true;
+  if (
+    layout === 'transform' ||
+    layout === 'modal_dfc' ||
+    layout === 'double_faced_token' ||
+    layout === 'reversible_card' ||
+    layout === 'meld' ||
+    layout === 'flip' ||
+    layout === 'adventure'
+  ) {
+    return false;
+  }
+
+  if (
+    card.backImageUrl ||
+    cached?.backImageUrl ||
+    card.card_faces?.some((f) => Boolean(f?.image_uris)) ||
+    cached?.card_faces?.some((f: any) => Boolean(f?.image_uris))
+  ) {
+    return false;
+  }
+
+  const fullType = (card.type_line || card.typeLine || cached?.type_line || '').toLowerCase();
+  if (fullType.includes('adventure')) {
+    return false;
+  }
+  if (fullType.includes('//')) {
+    const halves = fullType.split('//').map((s) => s.trim());
+    if (halves.length === 2) {
+      const isSpellOrRoom = (t: string) =>
+        t.includes('instant') || t.includes('sorcery') || t.includes('room');
+      if (isSpellOrRoom(halves[0]) && isSpellOrRoom(halves[1])) {
+        return true;
+      }
+    }
+  }
+
+  const fullMana = (card.mana_cost || card.manaCost || cached?.mana_cost || '').toLowerCase();
+  if (
+    fullMana.includes('//') &&
+    !fullType.includes('land') &&
+    !fullType.includes('creature') &&
+    !fullType.includes('planeswalker') &&
+    !fullType.includes('battle')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Extracts the effective gameplay color(s) of a card.
- * Correctly accounts for double-sided cards (Transform, MDFC, Flip, Split, Adventures)
- * whose front face determines its color in hands, decks, and binders.
- * For dual-faced cards, ONLY the front face is considered.
+ * - For Split/Fuse/Aftermath/Room cards (e.g. Wear // Tear), BOTH halves are combined.
+ * - For double-faced cards (Transform, MDFC, Flip) and Adventures, ONLY the front face is considered.
  */
 export function getCardEffectiveColors(card: {
   name?: string;
   scryfallId?: string;
   id?: string;
+  layout?: string;
+  backImageUrl?: string;
   colors?: string[];
   card_faces?: Array<{
     colors?: string[];
@@ -986,6 +1056,7 @@ export function getCardEffectiveColors(card: {
     type_line?: string;
     color_indicator?: string[];
     oracle_text?: string;
+    image_uris?: any;
   }>;
   mana_cost?: string;
   manaCost?: string;
@@ -1021,13 +1092,21 @@ export function getCardEffectiveColors(card: {
     }
   }
 
-  const oracleText =
-    card.oracle_text ||
-    card.oracleText ||
-    card.card_faces?.[0]?.oracle_text ||
-    cached?.oracle_text ||
-    cached?.card_faces?.[0]?.oracle_text ||
-    '';
+  const isSplit = isSplitLayoutCard(card, cached);
+
+  const oracleText = isSplit
+    ? [
+        card.oracle_text || card.oracleText || '',
+        ...(card.card_faces || []).map((f) => f?.oracle_text || ''),
+        cached?.oracle_text || '',
+        ...((cached?.card_faces as any[]) || []).map((f) => f?.oracle_text || ''),
+      ].join('\n')
+    : card.oracle_text ||
+      card.oracleText ||
+      card.card_faces?.[0]?.oracle_text ||
+      cached?.oracle_text ||
+      cached?.card_faces?.[0]?.oracle_text ||
+      '';
   const keywords = card.keywords || cached?.keywords || [];
   const hasDevoid =
     (Array.isArray(keywords) && keywords.some((k) => String(k).toLowerCase() === 'devoid')) ||
@@ -1037,7 +1116,7 @@ export function getCardEffectiveColors(card: {
     return [];
   }
 
-  // 1. Dual-faced cards: strictly check front face first
+  // 1. Multi-face / split handling
   const faces =
     Array.isArray(card.card_faces) && card.card_faces.length > 0
       ? card.card_faces
@@ -1045,24 +1124,43 @@ export function getCardEffectiveColors(card: {
         ? cached.card_faces
         : null;
   if (faces && faces.length > 0) {
-    const front = faces[0];
-    if (Array.isArray(front.colors) && front.colors.length > 0) {
-      return sortWUBRG(front.colors);
-    }
-    if (Array.isArray(front.color_indicator) && front.color_indicator.length > 0) {
-      return sortWUBRG(front.color_indicator);
-    }
-    if (front.mana_cost) {
-      const pips = front.mana_cost.match(/[WUBRG]/gi);
-      if (pips && pips.length > 0) {
-        return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
+    if (isSplit) {
+      const splitColors = new Set<string>();
+      for (const face of faces) {
+        if (Array.isArray(face.colors) && face.colors.length > 0) {
+          face.colors.forEach((col: string) => splitColors.add(col.toUpperCase()));
+        } else if (Array.isArray(face.color_indicator) && face.color_indicator.length > 0) {
+          face.color_indicator.forEach((col: string) => splitColors.add(col.toUpperCase()));
+        } else if (face.mana_cost) {
+          const pips = face.mana_cost.match(/[WUBRG]/gi);
+          if (pips) {
+            pips.forEach((p: string) => splitColors.add(p.toUpperCase()));
+          }
+        }
       }
-    }
-    const frontFaceType = (front.type_line || '').toLowerCase();
-    const isFrontLand = frontFaceType.includes('land') || (card.name && isBasicLandName(card.name));
-    const isFrontArtifact = frontFaceType.includes('artifact');
-    if (isFrontLand || isFrontArtifact || Array.isArray(front.colors)) {
-      return [];
+      if (splitColors.size > 0) {
+        return sortWUBRG(Array.from(splitColors));
+      }
+    } else {
+      const front = faces[0];
+      if (Array.isArray(front.colors) && front.colors.length > 0) {
+        return sortWUBRG(front.colors);
+      }
+      if (Array.isArray(front.color_indicator) && front.color_indicator.length > 0) {
+        return sortWUBRG(front.color_indicator);
+      }
+      if (front.mana_cost) {
+        const pips = front.mana_cost.match(/[WUBRG]/gi);
+        if (pips && pips.length > 0) {
+          return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
+        }
+      }
+      const frontFaceType = (front.type_line || '').toLowerCase();
+      const isFrontLand = frontFaceType.includes('land') || (card.name && isBasicLandName(card.name));
+      const isFrontArtifact = frontFaceType.includes('artifact');
+      if (isFrontLand || isFrontArtifact || Array.isArray(front.colors)) {
+        return [];
+      }
     }
   }
 
@@ -1077,10 +1175,15 @@ export function getCardEffectiveColors(card: {
     return sortWUBRG(colorIndicator);
   }
 
-  // 2. Parse front-face / top-level mana_cost pips
-  let manaCostToParse =
-    card.mana_cost || card.manaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
-  if (manaCostToParse.includes('//')) {
+  // 2. Parse mana_cost pips (both halves for Split cards, front half only for DFC/Adventure)
+  let manaCostToParse = isSplit
+    ? card.mana_cost ||
+      card.manaCost ||
+      cached?.mana_cost ||
+      ((cached?.card_faces as any[]) || []).map((f) => f?.mana_cost || '').filter(Boolean).join(' // ') ||
+      ''
+    : card.mana_cost || card.manaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
+  if (!isSplit && manaCostToParse.includes('//')) {
     manaCostToParse = manaCostToParse.split('//')[0];
   }
   const manaPips = manaCostToParse ? manaCostToParse.match(/[WUBRG]/gi) || [] : [];
@@ -1088,6 +1191,16 @@ export function getCardEffectiveColors(card: {
     manaPips.length > 0
       ? sortWUBRG(Array.from(new Set(manaPips.map((p) => p.toUpperCase()))))
       : [];
+
+  // For split cards (e.g. Wear // Tear), both halves determine color even if an older save stored only one half
+  if (isSplit) {
+    if (cached && Array.isArray(cached.colors) && cached.colors.length > 0) {
+      return sortWUBRG(cached.colors);
+    }
+    if (uniqueManaPips.length > 0) {
+      return uniqueManaPips;
+    }
+  }
 
   const frontType = getCardFrontTypeLine(card);
   const isArtifact = frontType.includes('artifact');

@@ -36,6 +36,17 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
     /^devoid\b/im.test(rawOracle) ||
     /\bdevoid\s*\(/i.test(rawOracle);
 
+  const rawLayout = (c.layout || '').toLowerCase();
+  const rawTypeForSplit = (c.type_line || c.type || c.typeLine || '').toLowerCase();
+  const isSplitCard =
+    rawLayout === 'split' ||
+    (!c.card_faces?.some((f: any) => Boolean(f?.image_uris)) &&
+      rawTypeForSplit.includes('//') &&
+      !rawTypeForSplit.includes('adventure') &&
+      rawTypeForSplit
+        .split('//')
+        .every((h: string) => h.includes('instant') || h.includes('sorcery') || h.includes('room')));
+
   // Normalization for colors: can be "B", ["B"], or empty
   let colors: string[] | undefined = undefined;
   if (hasDevoid) {
@@ -44,12 +55,19 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
     colors = c.colors;
   } else if (typeof c.colors === 'string' && c.colors.trim() !== '') {
     colors = c.colors.split('').filter((ch: string) => /[WUBRG]/i.test(ch));
+  } else if (isSplitCard && Array.isArray(c.card_faces) && c.card_faces.length > 0) {
+    const faceColors = c.card_faces.flatMap((f: any) => (Array.isArray(f?.colors) ? f.colors : []));
+    if (faceColors.length > 0) {
+      colors = Array.from(new Set(faceColors.map((col: string) => col.toUpperCase())));
+    }
   } else if (Array.isArray(c.card_faces?.[0]?.colors) && c.card_faces[0].colors.length > 0) {
     colors = c.card_faces[0].colors;
   }
-  // If still empty or undefined (and not Devoid), check front face mana cost or top level mana cost pips
+  // If still empty or undefined (and not Devoid), check mana cost pips (both halves for split, front face otherwise)
   if (!hasDevoid && (!colors || colors.length === 0)) {
-    const costForColors = c.card_faces?.[0]?.mana_cost || c.mana_cost || '';
+    const costForColors = isSplitCard
+      ? (c.mana_cost || (c.card_faces || []).map((f: any) => f?.mana_cost || '').filter(Boolean).join(' // '))
+      : (c.card_faces?.[0]?.mana_cost || c.mana_cost || '');
     if (costForColors) {
       const pips = costForColors.match(/[WUBRG]/gi);
       if (pips && pips.length > 0) {

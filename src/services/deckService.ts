@@ -166,7 +166,7 @@ export function normalizeCard(card: any): DeckCard {
   const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
   const rawColorIdentity = card.color_identity || card.colorIdentity || card.ColorIdentity || cached?.color_identity || [];
   const rawColors = card.colors || card.Colors || cached?.colors || cached?.card_faces?.[0]?.colors || [];
-  const colors = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
+  const colors = getCardEffectiveColors(card.name ? { ...card, layout: card.layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
   const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
   const quantity = typeof card.quantity === 'number' ? card.quantity : (typeof card.Quantity === 'number' ? card.Quantity : 1);
   const category = (card.category || card.Category || 'main').toLowerCase();
@@ -362,7 +362,7 @@ export function normalizeBinderCard(card: any): CollectionCard {
   const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
   const rawColorIdentity = card.colorIdentity || card.color_identity || card.ColorIdentity || cached?.color_identity || [];
   const rawColors = card.colors || card.Colors || cached?.colors || cached?.card_faces?.[0]?.colors || [];
-  const colors = getCardEffectiveColors(card.name ? { ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
+  const colors = getCardEffectiveColors(card.name ? { ...card, layout: card.layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
   const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
 
   let imageUrl = card.imageUrl || card.ImageUrl;
@@ -3572,7 +3572,7 @@ export class DeckService {
       const manaCost = card.mana_cost || card.manaCost || cached?.mana_cost || '';
       const oracleText = card.oracle_text || cached?.oracle_text || card.oracleText || '';
       const rawColors = (card.colors && card.colors.length > 0) ? card.colors : (cached?.colors || []);
-      const colors = getCardEffectiveColors({ ...card, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors });
+      const colors = getCardEffectiveColors({ ...card, layout: (card as any).layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors });
       const colorIdentity = (card.color_identity && card.color_identity.length > 0) ? card.color_identity : (cached?.color_identity || colors);
 
       safeCard = {
