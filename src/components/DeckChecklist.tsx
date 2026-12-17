@@ -40,6 +40,7 @@ export interface CrossDeckUsageInfo {
 
 export interface DeckChecklistProps {
   deck: Deck;
+  activeCategoryTab?: 'main' | 'sideboard' | 'maybeboard';
   binders?: Binder[];
   selectedBinderId: string;
   onSelectBinderId?: (binderId: string) => void;
@@ -110,13 +111,12 @@ const getCategoryOrder = (category?: string): number => {
 
 export const DeckChecklist: React.FC<DeckChecklistProps> = ({
   deck,
+  activeCategoryTab = 'main',
   binders = [],
   selectedBinderId = 'all',
   onSelectBinderId,
   getCardOwnedQuantity = (_cardOrName) => 0,
   crossDeckUsageMap = new Map(),
-  ownershipStats = { owned: 0, needed: 0, missingPrice: 0 },
-  completionPct = 0,
   onPrintChecklist,
   onSelectCard,
   onOpenBinderChecklist,
@@ -240,17 +240,42 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
     [storageKey]
   );
 
-  const uncheckAll = useCallback(() => {
-    setCheckedIds(new Set());
-    try {
-      localStorage.removeItem(storageKey);
-    } catch {}
-  }, [storageKey]);
+  const uncheckPile = useCallback(
+    (pileIds: string[]) => {
+      const idSet = new Set(pileIds);
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        idSet.forEach((id) => next.delete(id));
+        try {
+          if (next.size === 0) {
+            localStorage.removeItem(storageKey);
+          } else {
+            localStorage.setItem(storageKey, JSON.stringify(Array.from(next)));
+          }
+        } catch {}
+        return next;
+      });
+    },
+    [storageKey]
+  );
 
-  // Build checklist entries directly from deck.cards (mirroring handlePrintDeckChecklist)
+  const activePileLabel =
+    activeCategoryTab === 'sideboard'
+      ? 'Sideboard'
+      : activeCategoryTab === 'maybeboard'
+      ? 'Maybeboard'
+      : 'Mainboard';
+
+  // Build checklist entries strictly from the chosen pile (Mainboard+Commander, Sideboard, or Maybeboard)
   const entries = useMemo<DeckChecklistEntry[]>(() => {
     return (Array.isArray(deck?.cards) ? deck.cards : [])
-      .filter((card): card is DeckCard => Boolean(card && typeof card === 'object'))
+      .filter((card): card is DeckCard => {
+        if (!card || typeof card !== 'object') return false;
+        const cat = (card.category || 'main').toLowerCase();
+        if (activeCategoryTab === 'sideboard') return cat === 'sideboard';
+        if (activeCategoryTab === 'maybeboard') return cat === 'maybeboard';
+        return cat === 'main' || cat === 'commander';
+      })
       .map((card) => {
       const names = getCardNames(card);
       const displayName = names.actualName || (typeof card.name === 'string' ? card.name : '') || 'Unknown Card';
@@ -330,7 +355,7 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
         unitPrice,
       };
     });
-  }, [deck.cards, deck.id, getCardOwnedQuantity, crossDeckUsageMap]);
+  }, [deck.cards, deck.id, activeCategoryTab, getCardOwnedQuantity, crossDeckUsageMap]);
 
   // Filter and sort entries
   const displayedEntries = useMemo(() => {
@@ -373,11 +398,17 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
     });
   }, [entries, searchQuery, filterMode, sortBy, checkedIds]);
 
-  // Summary metrics
+  // Summary metrics scoped to the active pile
   const totalCopies = useMemo(
     () => entries.reduce((sum, e) => sum + e.quantity, 0),
     [entries]
   );
+  const pileOwnedCopies = useMemo(
+    () => entries.reduce((sum, e) => sum + Math.min(e.quantity, e.totalOwned), 0),
+    [entries]
+  );
+  const pileCompletionPct =
+    totalCopies > 0 ? Math.round((pileOwnedCopies / totalCopies) * 100) : 0;
   const ownedEntryCount = useMemo(
     () => entries.filter((e) => e.isOwned).length,
     [entries]
@@ -424,7 +455,7 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
       return `${mark} ${entry.quantity}x ${entry.displayName}${cmdrTag}${setPart}${foilTag} [Owned: ${entry.totalOwned}]${otherDecksPart}${missingPart}`;
     });
 
-    const header = `=== Deck Checklist: ${deck.name || 'Untitled Deck'} (${ownershipStats.owned}/${ownershipStats.needed} owned - ${completionPct}%) ===\n\n`;
+    const header = `=== Deck Checklist (${activePileLabel}): ${deck.name || 'Untitled Deck'} (${pileOwnedCopies}/${totalCopies} owned - ${pileCompletionPct}%) ===\n\n`;
     navigator.clipboard.writeText(header + lines.join('\n'));
     setCopiedToast(`Copied ${displayedEntries.length} cards`);
     setTimeout(() => setCopiedToast(null), 2500);
@@ -455,20 +486,23 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
               <h2 className="text-base font-bold text-white tracking-tight truncate">
                 Deck Checklist: {deck.name || 'Untitled Deck'}
               </h2>
+              <span className="px-2 py-0.5 rounded-md bg-violet-950/70 border border-violet-500/40 text-violet-300 text-[10px] font-bold uppercase tracking-wider">
+                {activePileLabel}
+              </span>
               <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase tracking-wider">
                 {deck.format || 'Commander'}
               </span>
               <span className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-semibold">
-                {completionPct}% Owned
+                {pileCompletionPct}% Owned
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px]">
               <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
-                Total: <strong className="text-white">{entries.length}</strong> cards (
+                {activePileLabel}: <strong className="text-white">{entries.length}</strong> cards (
                 <strong className="text-white">{totalCopies}</strong> copies)
               </span>
               <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-emerald-300">
-                Owned: <strong>{ownershipStats.owned} / {ownershipStats.needed}</strong>
+                Owned: <strong>{pileOwnedCopies} / {totalCopies}</strong>
               </span>
               <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
                 Layout: <strong className="text-emerald-400">{columns} Column{columns > 1 ? 's' : ''}</strong>
@@ -623,12 +657,12 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
             Check All Filtered
           </button>
 
-          {checkedIds.size > 0 && (
+          {checkedCount > 0 && (
             <button
               type="button"
-              onClick={uncheckAll}
+              onClick={() => uncheckPile(entries.map((e) => e.id))}
               className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-200 text-[11px] transition-colors cursor-pointer flex items-center gap-1"
-              title="Reset all checkmarks for this deck"
+              title={`Reset checkmarks for ${activePileLabel}`}
             >
               <RotateCcw className="w-3 h-3" />
               <span>Reset</span>
@@ -755,8 +789,12 @@ export const DeckChecklist: React.FC<DeckChecklistProps> = ({
         {displayedEntries.length === 0 ? (
           <div className="py-12 text-center text-slate-400 space-y-2">
             <FileSpreadsheet className="w-8 h-8 text-slate-600 mx-auto" />
-            <p className="text-sm font-medium">No deck cards match the current checklist filter.</p>
-            {(searchQuery || filterMode !== 'all') && (
+            <p className="text-sm font-medium">
+              {entries.length === 0
+                ? `No cards in ${activePileLabel}.`
+                : `No ${activePileLabel.toLowerCase()} cards match the current checklist filter.`}
+            </p>
+            {(searchQuery || filterMode !== 'all') && entries.length > 0 && (
               <button
                 type="button"
                 onClick={() => {

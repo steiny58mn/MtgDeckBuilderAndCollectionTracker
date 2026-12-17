@@ -693,9 +693,25 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       : 'All Binders (Collection)';
 
     const effectiveCols = colsOverride || getSavedPrintColumns();
+    const activePileLabel =
+      activeCategoryTab === 'sideboard'
+        ? 'Sideboard'
+        : activeCategoryTab === 'maybeboard'
+        ? 'Maybeboard'
+        : 'Mainboard';
 
-    const printItems: ChecklistPrintItem[] = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean).map((card) => {
-      const canonicalName = getCardNames(card).oracleName || card.name;
+    const pileCards = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter((card) => {
+      if (!card) return false;
+      const cat = (card.category || 'main').toLowerCase();
+      if (activeCategoryTab === 'sideboard') return cat === 'sideboard';
+      if (activeCategoryTab === 'maybeboard') return cat === 'maybeboard';
+      return cat === 'main' || cat === 'commander';
+    });
+
+    const printItems: ChecklistPrintItem[] = pileCards.map((card) => {
+      const names = getCardNames(card);
+      const displayName = names.actualName || card.name;
+      const canonicalName = names.oracleName || card.name;
       const cleanName = normalizeCardQuotes((typeof canonicalName === 'string' ? canonicalName : '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '')).trim().toLowerCase();
       const inCollection = getCardOwnedQuantity(card);
       const neededQty = card.quantity || 1;
@@ -723,7 +739,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
       return {
         id: card.id,
-        name: card.name,
+        name: displayName,
         quantity: neededQty,
         totalOwned: inCollection,
         totalInDecks: totalInOtherDecks,
@@ -756,20 +772,24 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       printItems.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     }
 
+    const pileNeededTotal = printItems.reduce((sum, item) => sum + (item.quantity || 1), 0);
+    const pileOwnedTotal = printItems.reduce((sum, item) => sum + Math.min(item.quantity || 1, item.totalOwned || 0), 0);
+    const pilePct = pileNeededTotal > 0 ? Math.round((pileOwnedTotal / pileNeededTotal) * 100) : 0;
+
     printChecklist({
-      title: `Deck Checklist: ${activeDeck.name}`,
-      subtitle: `${activeDeck.format ? activeDeck.format.toUpperCase() : 'COMMANDER'} DECK • PHYSICAL AUDIT & GATHERING CHECKLIST`,
+      title: `Deck Checklist (${activePileLabel}): ${activeDeck.name}`,
+      subtitle: `${activeDeck.format ? activeDeck.format.toUpperCase() : 'COMMANDER'} DECK • ${activePileLabel.toUpperCase()} PHYSICAL AUDIT & GATHERING CHECKLIST`,
       binderName: activeBinderName,
       deckName: activeDeck.name,
       deckFormat: activeDeck.format,
-      verifiedCount: ownershipStats.owned,
-      totalCards: ownershipStats.needed,
-      percentVerified: deckCompletion.pct,
-      filterLabel: `Full Decklist (${printItems.length} cards)`,
+      verifiedCount: pileOwnedTotal,
+      totalCards: pileNeededTotal,
+      percentVerified: pilePct,
+      filterLabel: `${activePileLabel} (${printItems.length} cards)`,
       columns: effectiveCols,
       items: printItems,
     });
-  }, [activeDeck, binders, getCardOwnedQuantity, crossDeckUsageMap, ownershipStats, deckCompletion, sortCardsBy]);
+  }, [activeDeck, activeCategoryTab, binders, getCardOwnedQuantity, crossDeckUsageMap, sortCardsBy]);
 
   const selectedHistoryItem = historyList.find(
     (h) => (h.id || h.historyId) === selectedHistoryId || h.historyId === selectedHistoryId
@@ -2140,112 +2160,108 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   const groupedMain = groupCardsByType(mainCards);
+  const activePileCardsForCategoryGrid =
+    activeCategoryTab === 'sideboard'
+      ? sideCards
+      : activeCategoryTab === 'maybeboard'
+      ? maybeCards
+      : mainCards;
+  const groupedActivePile = activeCategoryTab === 'main' ? groupedMain : groupCardsByType(activePileCardsForCategoryGrid);
+  const activePileGridTotalCards =
+    activePileCardsForCategoryGrid.reduce((s, c) => s + (c.quantity || 1), 0) +
+    (activeCategoryTab === 'main' ? commanderCards.reduce((s, c) => s + (c.quantity || 1), 0) : 0);
+  const activePileGridTotalPrice =
+    activePileCardsForCategoryGrid.reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * (c.quantity || 1)), 0) +
+    (activeCategoryTab === 'main'
+      ? commanderCards.reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * (c.quantity || 1)), 0)
+      : 0);
 
-  // Available categories for Category Grid view (no separate Command Zone section needed since displayed in header & under type)
+  // Available categories for Category Grid view — strictly limited to the active pile (Main, Sideboard, or Maybeboard)
   const availableCategories = [
     {
       id: 'creatures',
       title: 'Creatures',
       icon: <Swords className="w-4 h-4 text-emerald-400" />,
-      cards: groupedMain['Creatures'],
-      totalQty: groupedMain['Creatures'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Creatures'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Creatures'],
+      totalQty: groupedActivePile['Creatures'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Creatures'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
     {
       id: 'planeswalkers',
       title: 'Planeswalkers',
       icon: <Sparkles className="w-4 h-4 text-violet-400" />,
-      cards: groupedMain['Planeswalkers'],
-      totalQty: groupedMain['Planeswalkers'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Planeswalkers'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Planeswalkers'],
+      totalQty: groupedActivePile['Planeswalkers'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Planeswalkers'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
     {
       id: 'instants',
       title: 'Instants',
       icon: <Zap className="w-4 h-4 text-sky-400" />,
-      cards: groupedMain['Instants'],
-      totalQty: groupedMain['Instants'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Instants'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Instants'],
+      totalQty: groupedActivePile['Instants'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Instants'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
     {
       id: 'sorceries',
       title: 'Sorceries',
       icon: <Flame className="w-4 h-4 text-amber-400" />,
-      cards: groupedMain['Sorceries'],
-      totalQty: groupedMain['Sorceries'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Sorceries'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Sorceries'],
+      totalQty: groupedActivePile['Sorceries'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Sorceries'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
     {
       id: 'artifacts',
       title: 'Artifacts',
       icon: <Shield className="w-4 h-4 text-teal-400" />,
-      cards: groupedMain['Artifacts'],
-      totalQty: groupedMain['Artifacts'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Artifacts'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Artifacts'],
+      totalQty: groupedActivePile['Artifacts'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Artifacts'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
     {
       id: 'enchantments',
       title: 'Enchantments',
       icon: <Bookmark className="w-4 h-4 text-purple-400" />,
-      cards: groupedMain['Enchantments'],
-      totalQty: groupedMain['Enchantments'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Enchantments'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Enchantments'],
+      totalQty: groupedActivePile['Enchantments'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Enchantments'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
-    ...(groupedMain['Battles'].length > 0
+    ...(groupedActivePile['Battles'].length > 0
       ? [{
           id: 'battles',
           title: 'Battles',
           icon: <ShieldAlert className="w-4 h-4 text-rose-400" />,
-          cards: groupedMain['Battles'],
-          totalQty: groupedMain['Battles'].reduce((s, c) => s + c.quantity, 0),
-          totalPrice: groupedMain['Battles'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+          cards: groupedActivePile['Battles'],
+          totalQty: groupedActivePile['Battles'].reduce((s, c) => s + c.quantity, 0),
+          totalPrice: groupedActivePile['Battles'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
         }]
       : []),
-    ...((groupedMain['Conspiracies'] || []).length > 0
+    ...((groupedActivePile['Conspiracies'] || []).length > 0
       ? [{
           id: 'conspiracies',
           title: 'Conspiracies',
           icon: <Scroll className="w-4 h-4 text-orange-400" />,
-          cards: groupedMain['Conspiracies'],
-          totalQty: groupedMain['Conspiracies'].reduce((s, c) => s + c.quantity, 0),
-          totalPrice: groupedMain['Conspiracies'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+          cards: groupedActivePile['Conspiracies'],
+          totalQty: groupedActivePile['Conspiracies'].reduce((s, c) => s + c.quantity, 0),
+          totalPrice: groupedActivePile['Conspiracies'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
         }]
       : []),
     {
       id: 'lands',
       title: 'Lands',
       icon: <Mountain className="w-4 h-4 text-fuchsia-600" />,
-      cards: groupedMain['Lands'],
-      totalQty: groupedMain['Lands'].reduce((s, c) => s + c.quantity, 0),
-      totalPrice: groupedMain['Lands'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+      cards: groupedActivePile['Lands'],
+      totalQty: groupedActivePile['Lands'].reduce((s, c) => s + c.quantity, 0),
+      totalPrice: groupedActivePile['Lands'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
     },
-
-    ...(groupedMain['Other'].length > 0
+    ...(groupedActivePile['Other'].length > 0
       ? [{
           id: 'other',
           title: 'Other Cards',
           icon: <Layers className="w-4 h-4 text-slate-400" />,
-          cards: groupedMain['Other'],
-          totalQty: groupedMain['Other'].reduce((s, c) => s + c.quantity, 0),
-          totalPrice: groupedMain['Other'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
-        }]
-      : []),
-    {
-      id: 'sideboard',
-      title: 'Sideboard',
-      icon: <Shield className="w-4 h-4 text-sky-400" />,
-      cards: sideCards,
-      totalQty: sideCards.reduce((s, c) => s + c.quantity, 0),
-      totalPrice: sideCards.reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
-    },
-    ...(maybeCards.length > 0 || !isCommanderDeck
-      ? [{
-          id: 'maybeboard',
-          title: 'Maybeboard',
-          icon: <HelpCircle className="w-4 h-4 text-amber-400" />,
-          cards: maybeCards,
-          totalQty: maybeCards.reduce((s, c) => s + c.quantity, 0),
-          totalPrice: maybeCards.reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
+          cards: groupedActivePile['Other'],
+          totalQty: groupedActivePile['Other'].reduce((s, c) => s + c.quantity, 0),
+          totalPrice: groupedActivePile['Other'].reduce((s, c) => s + ((c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0) * c.quantity), 0),
         }]
       : []),
   ];
@@ -3679,6 +3695,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           >
             <DeckChecklist
               deck={activeDeck}
+              activeCategoryTab={activeCategoryTab}
               binders={binders}
               selectedBinderId={activeDeck.binderId || 'all'}
               onSelectBinderId={handleSelectBinderId}
@@ -3694,14 +3711,16 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         </div>
       ) : viewMode === 'category-grid' ? (
         <div className="space-y-4">
-          {renderCommanderPanel()}
+          {activeCategoryTab === 'main' && renderCommanderPanel()}
           <div className="flex items-center justify-between text-xs text-slate-400 px-1">
             <span className="flex items-center gap-1.5 font-medium">
               <LayoutGrid className="w-3.5 h-3.5 text-violet-400" />
-              <span>Category Grid View — showing all available deck categories</span>
+              <span>
+                Category Grid View — {activeCategoryTab === 'sideboard' ? 'Sideboard' : activeCategoryTab === 'maybeboard' ? 'Maybeboard' : 'Mainboard'}
+              </span>
             </span>
             <span className="font-mono text-slate-400">
-              Total: {stats.totalCards} cards (${(Number(stats.totalPriceUsd) || 0).toFixed(2)})
+              Total: {activePileGridTotalCards} cards (${(Number(activePileGridTotalPrice) || 0).toFixed(2)})
             </span>
           </div>
 
@@ -3749,10 +3768,16 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               ))}
           </div>
 
-          {(!Array.isArray(deck?.cards) || deck.cards.length === 0) && (
+          {activePileCardsForCategoryGrid.length === 0 && (
             <div className="p-12 text-center bg-slate-900/40 rounded-2xl border border-slate-800 text-slate-400 space-y-3">
               <Layers className="w-8 h-8 mx-auto text-slate-600" />
-              <p className="text-xs font-medium">Your deck is empty. Click &quot;Add Cards&quot; to search or import a complete decklist.</p>
+              <p className="text-xs font-medium">
+                {activeCategoryTab === 'sideboard'
+                  ? 'Sideboard is empty. Move cards here to swap between matches.'
+                  : activeCategoryTab === 'maybeboard'
+                  ? 'Maybeboard is empty. Save experimental cards and upgrades here.'
+                  : 'Your mainboard is empty. Click "Add Cards" to search or import a complete decklist.'}
+              </p>
               <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
                 <button
                   onClick={() => onOpenSearch(activeCategoryTab)}
