@@ -35,27 +35,29 @@ export const BinderList: React.FC<BinderListProps> = ({
   const [newBinderDesc, setNewBinderDesc] = useState('');
   const [confirmState, setConfirmState] = useState<{isOpen: boolean, title: string, message: string, onConfirm: () => void}>({isOpen: false, title: '', message: '', onConfirm: () => {}});
 
+  const safeBinders = useMemo(() => (Array.isArray(binders) ? binders.filter(Boolean) : []), [binders]);
+
   const filteredBinders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return binders
-      .filter((b) => !q || b.name.toLowerCase().includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
-  }, [binders, searchQuery]);
+    return safeBinders
+      .filter((b) => !q || (typeof b.name === 'string' ? b.name : '').toLowerCase().includes(q))
+      .sort((a, b) => (typeof a.name === 'string' ? a.name : '').localeCompare(typeof b.name === 'string' ? b.name : '', undefined, { sensitivity: 'base', numeric: true }));
+  }, [safeBinders, searchQuery]);
 
   useEffect(() => {
     if (isLoading) return;
-    console.log(`[BinderList] 📁 State check: ${binders.length} total binder(s), ${filteredBinders.length} matching filter.`, {
-      totalBinders: binders.length,
+    console.log(`[BinderList] 📁 State check: ${safeBinders.length} total binder(s), ${filteredBinders.length} matching filter.`, {
+      totalBinders: safeBinders.length,
       filteredBinders: filteredBinders.length,
       searchQuery,
-      binderSummaries: binders.map(b => ({ id: b.id, name: b.name, cardCount: b.cards?.length || 0 })),
+      binderSummaries: safeBinders.map(b => ({ id: b.id, name: b.name, cardCount: b.cards?.length || 0 })),
     });
-    if (binders.length === 0) {
+    if (safeBinders.length === 0) {
       console.warn('[BinderList] ⚠️ Showing "No binders found": binders prop array is empty.');
     } else if (filteredBinders.length === 0) {
-      console.warn(`[BinderList] ⚠️ Showing "No binders found": all ${binders.length} binder(s) were filtered out by search query "${searchQuery}".`);
+      console.warn(`[BinderList] ⚠️ Showing "No binders found": all ${safeBinders.length} binder(s) were filtered out by search query "${searchQuery}".`);
     }
-  }, [binders, filteredBinders.length, searchQuery, isLoading]);
+  }, [safeBinders, filteredBinders.length, searchQuery, isLoading]);
 
   const startRenaming = (binder: Binder, e: React.MouseEvent) => {
     e.stopPropagation();

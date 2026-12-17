@@ -23,7 +23,7 @@ import type { AuthMode } from './components/AuthModal';
 import { getCardImageUrl, getCardBackImageUrl, cardByIdCache } from './services/api';
 import { GamechangerService } from './services/gamechangerService';
 import { scrollToTop } from './utils/scrollUtils';
-import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, getCardGamechangerCategory, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
+import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, getCardGamechangerCategory, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil, canAssignCardAsPartner, canSwapCardAsCommander, getResolvedCardColorIdentity } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
 import { getCardNames } from './utils/cardNameUtils';
@@ -762,6 +762,40 @@ export default function App() {
     }
 
     const currentCards = [...latestActiveDeck.cards];
+
+    // If adding directly as commander, validate partner / swap eligibility and demote replaced commander(s)
+    if (category === 'commander') {
+      const existingCmdrs = currentCards.filter((c) => c.category === 'commander');
+      const partnerCheck = canAssignCardAsPartner(card, existingCmdrs);
+      if (!partnerCheck.canAssign) {
+        const swapCheck = canSwapCardAsCommander(card, existingCmdrs);
+        if (!swapCheck.canSwap) {
+          showToast(swapCheck.reason || 'Card cannot be assigned as Commander.', 'info');
+          return;
+        }
+        if (swapCheck.swapMode === 'replace_partner_0' && existingCmdrs[0]) {
+          for (let i = 0; i < currentCards.length; i++) {
+            if (currentCards[i].id === existingCmdrs[0].id) {
+              currentCards[i] = { ...currentCards[i], category: 'main' };
+            }
+          }
+        } else if (swapCheck.swapMode === 'replace_partner_1' && existingCmdrs[1]) {
+          for (let i = 0; i < currentCards.length; i++) {
+            if (currentCards[i].id === existingCmdrs[1].id) {
+              currentCards[i] = { ...currentCards[i], category: 'main' };
+            }
+          }
+        } else if (swapCheck.swapMode === 'replace_all') {
+          for (let i = 0; i < currentCards.length; i++) {
+            if (currentCards[i].category === 'commander') {
+              currentCards[i] = { ...currentCards[i], category: 'main' };
+            }
+          }
+        }
+      }
+      quantity = 1;
+    }
+
     const existingCardIndex = currentCards.findIndex(
       (c) => c.scryfallId === card.id && c.category === category && c.isFoil === isFoil
     );
@@ -792,6 +826,7 @@ export default function App() {
         cmc: card.cmc,
         type_line: card.type_line,
         oracle_text: card.oracle_text || (card as any).oracleText,
+        keywords: card.keywords,
         colors: card.colors,
         color_identity: card.color_identity,
         rarity: card.rarity,
@@ -820,7 +855,7 @@ export default function App() {
       updatedCommanderArt = commanders[0]?.imageUrl;
       updatedCommanderId = commanders[0]?.scryfallId;
       updatedCommanderColors = sortWUBRG(
-        Array.from(new Set(commanders.flatMap((c) => c.color_identity || [])))
+        Array.from(new Set(commanders.flatMap((c) => getResolvedCardColorIdentity(c))))
       );
     }
 

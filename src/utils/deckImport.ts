@@ -748,7 +748,7 @@ export function parseExcelTSV(content: string): ParsedDeckImport {
   }
 
   // Split by tabs
-  const headerCells = lines[0].split('\t').map((h) => h.trim().toLowerCase());
+  const headerCells = String(lines[0] || '').split('\t').map((h) => h.trim().toLowerCase());
   const qtyIdx = headerCells.findIndex((h) => h.includes('quant') || h.includes('count') || h === 'qty');
   const nameIdx = headerCells.findIndex((h) => h.includes('name') || h.includes('card'));
   const catIdx = headerCells.findIndex((h) => h.includes('category') || h.includes('board'));
@@ -762,7 +762,7 @@ export function parseExcelTSV(content: string): ParsedDeckImport {
   const cards: ParsedImportCard[] = [];
 
   for (let i = startIndex; i < lines.length; i++) {
-    const cells = lines[i].split('\t');
+    const cells = String(lines[i] || '').split('\t');
     if (cells.length === 0 || !cells[actualNameIdx]) continue;
 
     const rawQty = parseInt(cells[actualQtyIdx], 10);
@@ -831,12 +831,12 @@ export function autoDetectFormat(raw: string): ExportFormatKey {
   }
 
   // Excel TSV or HTML Table
-  if (text.includes('<table') || (text.includes('\t') && text.split('\n')[0].includes('\t'))) {
+  const firstLine = text.split('\n')[0] || '';
+  if (text.includes('<table') || (text.includes('\t') && firstLine.includes('\t'))) {
     return 'excel';
   }
 
   // CSV
-  const firstLine = text.split('\n')[0] || '';
   if (firstLine.includes(',') && !firstLine.match(/^\d+\s+/)) {
     return 'csv';
   }

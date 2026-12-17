@@ -1093,7 +1093,8 @@ export function isSplitLayoutCard(
     return false;
   }
 
-  const fullType = (card.type_line || card.typeLine || cached?.type_line || '').toLowerCase();
+  const rawFullType = card.type_line || card.typeLine || cached?.type_line || '';
+  const fullType = (typeof rawFullType === 'string' ? rawFullType : '').toLowerCase();
   if (fullType.includes('adventure')) {
     return false;
   }
@@ -1108,7 +1109,8 @@ export function isSplitLayoutCard(
     }
   }
 
-  const fullMana = (card.mana_cost || card.manaCost || cached?.mana_cost || '').toLowerCase();
+  const rawFullMana = card.mana_cost || card.manaCost || cached?.mana_cost || '';
+  const fullMana = (typeof rawFullMana === 'string' ? rawFullMana : '').toLowerCase();
   if (
     fullMana.includes('//') &&
     !fullType.includes('land') &&
@@ -1163,7 +1165,7 @@ export function getCardEffectiveColors(card: {
   let cached: any = null;
   if (cardCacheLookup) {
     const rawId = card.scryfallId || card.id || '';
-    const cardName = card.name || '';
+    const cardName = typeof card.name === 'string' ? card.name : '';
     const canonical = cardName ? getCanonicalCardName(cardName) : '';
     const cleanFront = cardName ? cardName.split(/\s*\/\/\s*/)[0].trim() : '';
     const hit =
@@ -1621,7 +1623,9 @@ export function canBePrimaryCommander(card: {
   card_faces?: any[];
 }): boolean {
   if (!card) return false;
-  const typeLine = (card.type_line || (card as any).typeLine || (card as any).TypeLine || (card as any).type || '').toLowerCase();
+  const rawTypeLine = (card.type_line || (card as any).typeLine || (card as any).TypeLine || (card as any).type || '');
+  const resolvedFrontType = getCardFrontTypeLine(card) || '';
+  const typeLine = (resolvedFrontType || String(rawTypeLine)).toLowerCase();
   const oracle = (card.oracle_text || (card as any).oracleText || (card as any).OracleText || '').toLowerCase();
 
   if (oracle.includes('can be your commander')) {
@@ -1629,6 +1633,7 @@ export function canBePrimaryCommander(card: {
   }
 
   const isLegendary = typeLine.includes('legendary') ||
+    String(rawTypeLine).toLowerCase().includes('legendary') ||
     (Array.isArray((card as any).supertypes) && (card as any).supertypes.some((s: string) => String(s).toLowerCase() === 'legendary'));
   const isCreature = typeLine.includes('creature') || typeLine.includes('summon');
 
@@ -1645,8 +1650,23 @@ export function canBePrimaryCommander(card: {
     if (frontType.includes('legendary') && (frontType.includes('creature') || frontType.includes('summon'))) return true;
   }
 
-  // Fallback: If typeLine was truncated or missing from upstream cache but name matches famous legend pattern
-  if (isCreature && card.name && card.name.includes(',')) {
+  // Authoritative fallback for known partner/doctor commanders if type_line metadata is missing
+  const rawCardName = typeof card.name === 'string' ? card.name : '';
+  const normName = rawCardName.split(' // ')[0].replace(/\s*\[.*?\]/g, '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
+  if (
+    normName &&
+    (KNOWN_GENERIC_PARTNERS.has(normName) ||
+      KNOWN_CHOOSE_BACKGROUND_COMMANDERS.has(normName) ||
+      KNOWN_FRIENDS_FOREVER.has(normName) ||
+      KNOWN_DOCTORS.has(normName) ||
+      KNOWN_DOCTORS_COMPANIONS.has(normName) ||
+      Boolean(KNOWN_PARTNER_VARIANTS[normName]))
+  ) {
+    return true;
+  }
+
+  // Fallback ONLY if typeLine was bare/truncated (e.g. "Creature" with no subtype/supertype) from upstream cache
+  if (isCreature && (!typeLine || isBareStrippedCardType(typeLine, card.name)) && card.name && card.name.includes(',')) {
     return true;
   }
 
@@ -1705,7 +1725,8 @@ export const KNOWN_GENERIC_PARTNERS = new Set([
   'rebbec, architect of ascension', 'reyhan, last of the abzan', 'rograkh, son of rohgahh',
   'sakashima of a thousand faces', 'sengir, the dark baron', 'siani, eye of the dusk',
   'sidar kondo of jamuraa', 'silas renn, seeker adept', 'slurrk, all-ingesting',
-  'tana, the bloodsower', 'thrasios, triton hero', 'toggo, goblin weaponsmith',
+  'tana, the bloodsower', 'tevesh szat, doom of fools', 'the prismatic piper',
+  'thrasios, triton hero', 'toggo, goblin weaponsmith',
   'tormod, the desecrator', 'tymna the weaver', 'vial smasher the fierce',
   'yoshimaru, ever faithful'
 ]);
@@ -1950,8 +1971,10 @@ export function getCardPartnerInfo(card: {
   }
 
   // 8. Generic Partner (MUST NOT have partner with, partner—, partner -, etc.)
-  const hasGenericPartner = keywords.includes('partner') || /\bpartner\b/i.test(oracle);
-  if (hasGenericPartner && !/partner\s*(?:with|[—–-])/i.test(oracle)) {
+  const hasGenericPartnerKeyword =
+    keywords.includes('partner') ||
+    /(?:^|\n|,)\s*partner(?:\s*\(|\s*,|\s*$|\r|\n)/im.test(rawOracleForMatch);
+  if (hasGenericPartnerKeyword && !/(?:^|\n|,)\s*partner\s*(?:with|[—–-])/im.test(rawOracleForMatch)) {
     return {
       canHavePartner: true,
       partnerType: 'partner',
@@ -1966,13 +1989,36 @@ export function getCardPartnerInfo(card: {
   };
 }
 
+function normalizeCommanderCardName(name?: string): string {
+  if (typeof name !== 'string') return '';
+  return name.split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim().toLowerCase();
+}
+
+function isSameCommanderCard(
+  a: { id?: string; scryfallId?: string; name?: string } | null | undefined,
+  b: { id?: string; scryfallId?: string; name?: string } | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  const nameA = normalizeCommanderCardName(a.name);
+  const nameB = normalizeCommanderCardName(b.name);
+  return Boolean(nameA && nameB && nameA === nameB);
+}
+
 /**
  * Validates whether two candidate cards can legally partner together under MTG Commander rules.
  */
 export function canCardsPartnerTogether(
-  cmdr1: { name?: string; type_line?: string; oracle_text?: string; keywords?: string[] },
-  cmdr2: { name?: string; type_line?: string; oracle_text?: string; keywords?: string[] }
+  cmdr1: { id?: string; scryfallId?: string; name?: string; type_line?: string; oracle_text?: string; keywords?: string[]; card_faces?: any[] },
+  cmdr2: { id?: string; scryfallId?: string; name?: string; type_line?: string; oracle_text?: string; keywords?: string[]; card_faces?: any[] }
 ): { canPartner: boolean; reason?: string } {
+  if (!cmdr1 || !cmdr2) {
+    return { canPartner: false, reason: 'Missing commander card.' };
+  }
+  if (isSameCommanderCard(cmdr1, cmdr2)) {
+    return { canPartner: false, reason: 'A commander cannot partner with itself.' };
+  }
+
   const p1 = getCardPartnerInfo(cmdr1);
   const p2 = getCardPartnerInfo(cmdr2);
 
@@ -1988,6 +2034,17 @@ export function canCardsPartnerTogether(
       canPartner: false,
       reason: '"' + (cmdr2.name || 'Candidate card') + '" does not have Partner, Background, or a partner ability.',
     };
+  }
+
+  // Non-background candidates with a known full type_line must be legal commanders
+  if (p2.partnerType !== 'background') {
+    const rawT2 = (cmdr2.type_line || (cmdr2 as any).typeLine || '').trim();
+    if (rawT2 && !isBareStrippedCardType(rawT2, cmdr2.name) && !canBePrimaryCommander(cmdr2)) {
+      return {
+        canPartner: false,
+        reason: '"' + (cmdr2.name || 'Candidate card') + '" cannot be assigned as a Partner Commander.',
+      };
+    }
   }
 
   // 1. Generic Partner + Generic Partner ONLY
@@ -2049,6 +2106,325 @@ export function canCardsPartnerTogether(
   return {
     canPartner: false,
     reason: 'Incompatible partner mechanics: "' + cmdr1.name + '" (' + p1.description + ') cannot pair with "' + cmdr2.name + '" (' + p2.description + ').',
+  };
+}
+
+/**
+ * Resolves a card's normalized WUBRG color identity array (e.g. ['W', 'U'] or [] for colorless).
+ * Checks explicit color_identity, local Scryfall cache, colors, mana_cost, card_faces,
+ * and non-reminder oracle text mana symbols.
+ */
+export function getResolvedCardColorIdentity(card: {
+  id?: string;
+  scryfallId?: string;
+  name?: string;
+  color_identity?: string[];
+  colors?: string[];
+  mana_cost?: string;
+  oracle_text?: string;
+  card_faces?: any[];
+} | null | undefined): string[] {
+  if (!card) return [];
+
+  const validWubrg = (arr: unknown): string[] => {
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((c): c is string => typeof c === 'string')
+      .map((c) => c.trim().toUpperCase())
+      .filter((c) => c === 'W' || c === 'U' || c === 'B' || c === 'R' || c === 'G');
+  };
+
+  const explicitIdentity = validWubrg(card.color_identity);
+  if (explicitIdentity.length > 0) {
+    return sortWUBRG(Array.from(new Set(explicitIdentity)));
+  }
+
+  // Check cached Scryfall metadata when color_identity is missing or empty
+  if (cardCacheLookup) {
+    const lookupKeys = [
+      (card as any).scryfallId,
+      card.id,
+      card.name,
+      typeof card.name === 'string' ? card.name.split(' // ')[0].trim() : undefined,
+    ].filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+    for (const key of lookupKeys) {
+      const cached = cardCacheLookup(key);
+      if (cached) {
+        const cachedIdentity = validWubrg(cached.color_identity);
+        if (cachedIdentity.length > 0) {
+          return sortWUBRG(Array.from(new Set(cachedIdentity)));
+        }
+        // If cache explicitly has color_identity: [] and no colored mana pips, trust colorless
+        if (Array.isArray(cached.color_identity) && cached.color_identity.length === 0) {
+          break;
+        }
+      }
+    }
+  }
+
+  const collected = new Set<string>();
+  const addFromSymbols = (text?: string) => {
+    if (typeof text !== 'string' || !text) return;
+    // Strip parenthetical reminder text (e.g., Extort's "({W/B} can be paid...)")
+    const withoutReminder = text.replace(/\([^)]*\)/g, '');
+    const symbolMatches = withoutReminder.match(/\{[^}]+\}/g) || [];
+    for (const sym of symbolMatches) {
+      const pips = sym.match(/[WUBRG]/gi) || [];
+      for (const pip of pips) {
+        collected.add(pip.toUpperCase());
+      }
+    }
+  };
+
+  for (const c of validWubrg(card.colors)) collected.add(c);
+  addFromSymbols(card.mana_cost || (card as any).manaCost);
+  addFromSymbols(card.oracle_text || (card as any).oracleText);
+
+  if (Array.isArray(card.card_faces)) {
+    for (const face of card.card_faces) {
+      if (!face) continue;
+      for (const c of validWubrg(face.color_identity)) collected.add(c);
+      for (const c of validWubrg(face.colors)) collected.add(c);
+      addFromSymbols(face.mana_cost || face.manaCost);
+      addFromSymbols(face.oracle_text || face.oracleText);
+    }
+  }
+
+  return sortWUBRG(Array.from(collected));
+}
+
+/**
+ * Checks whether two WUBRG color identities are an exact match (order-independent).
+ * Colorless [] matches colorless [].
+ */
+export function doColorIdentitiesMatch(idA: string[], idB: string[]): boolean {
+  const normA = sortWUBRG(
+    Array.from(
+      new Set(
+        (Array.isArray(idA) ? idA : [])
+          .filter((c): c is string => typeof c === 'string')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => c === 'W' || c === 'U' || c === 'B' || c === 'R' || c === 'G')
+      )
+    )
+  );
+  const normB = sortWUBRG(
+    Array.from(
+      new Set(
+        (Array.isArray(idB) ? idB : [])
+          .filter((c): c is string => typeof c === 'string')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => c === 'W' || c === 'U' || c === 'B' || c === 'R' || c === 'G')
+      )
+    )
+  );
+  return normA.join('') === normB.join('');
+}
+
+/**
+ * Determines whether a candidate card can be assigned as a Partner Commander.
+ * Only allowed when:
+ *  1) Exactly 1 Commander is currently assigned AND it has a Partner/Background/Companion ability
+ *  2) The candidate card is a different card whose Partner ability matches the current Commander's ability
+ */
+export function canAssignCardAsPartner(
+  candidate: {
+    id?: string;
+    scryfallId?: string;
+    name?: string;
+    type_line?: string;
+    oracle_text?: string;
+    keywords?: string[];
+    card_faces?: any[];
+  } | null | undefined,
+  currentCommanders: Array<{
+    id?: string;
+    scryfallId?: string;
+    name?: string;
+    type_line?: string;
+    oracle_text?: string;
+    keywords?: string[];
+    card_faces?: any[];
+  }>
+): { canAssign: boolean; reason?: string } {
+  if (!candidate) {
+    return { canAssign: false, reason: 'No candidate card provided.' };
+  }
+  const cmdrs = Array.isArray(currentCommanders) ? currentCommanders.filter(Boolean) : [];
+  if (cmdrs.length !== 1) {
+    return {
+      canAssign: false,
+      reason:
+        cmdrs.length === 0
+          ? 'Assign a primary Partner commander first.'
+          : 'This deck already has 2 commanders assigned.',
+    };
+  }
+
+  const currentCmdr = cmdrs[0];
+  if (isSameCommanderCard(currentCmdr, candidate)) {
+    return { canAssign: false, reason: 'This card is already your current Commander.' };
+  }
+
+  const currentInfo = getCardPartnerInfo(currentCmdr);
+  if (!currentInfo.canHavePartner) {
+    return {
+      canAssign: false,
+      reason: `"${currentCmdr.name || 'Current Commander'}" does not have a Partner ability.`,
+    };
+  }
+
+  const pairCheck = canCardsPartnerTogether(currentCmdr, candidate);
+  if (!pairCheck.canPartner) {
+    return { canAssign: false, reason: pairCheck.reason };
+  }
+
+  return { canAssign: true };
+}
+
+export interface CommanderSwapEligibility {
+  canSwap: boolean;
+  swapMode: 'primary' | 'replace_all' | 'replace_partner_0' | 'replace_partner_1' | 'none';
+  replacedCommanderName?: string;
+  reason?: string;
+}
+
+/**
+ * Determines whether a candidate card can be assigned or swapped in as Commander.
+ * - Must not already be assigned as a Commander.
+ * - Must be a Legendary Creature (or legal primary commander; or matching Background when swapping a Background partner).
+ * - If 0 commanders are assigned: any legal primary commander is allowed.
+ * - If 1 commander is assigned: color identity MUST match the current commander's color identity.
+ * - If 2 partner commanders are assigned: color identity MUST match either the combined pair's color identity
+ *   OR one of the two partner commanders' color identities.
+ */
+export function canSwapCardAsCommander(
+  candidate: {
+    id?: string;
+    scryfallId?: string;
+    name?: string;
+    type_line?: string;
+    oracle_text?: string;
+    keywords?: string[];
+    color_identity?: string[];
+    colors?: string[];
+    mana_cost?: string;
+    card_faces?: any[];
+  } | null | undefined,
+  currentCommanders: Array<{
+    id?: string;
+    scryfallId?: string;
+    name?: string;
+    type_line?: string;
+    oracle_text?: string;
+    keywords?: string[];
+    color_identity?: string[];
+    colors?: string[];
+    mana_cost?: string;
+    card_faces?: any[];
+  }>
+): CommanderSwapEligibility {
+  if (!candidate) {
+    return { canSwap: false, swapMode: 'none', reason: 'No candidate card provided.' };
+  }
+
+  const cmdrs = Array.isArray(currentCommanders) ? currentCommanders.filter(Boolean) : [];
+  if (cmdrs.some((c) => isSameCommanderCard(c, candidate))) {
+    return { canSwap: false, swapMode: 'none', reason: 'This card is already assigned as a Commander.' };
+  }
+
+  const isLegalPrimary = canBePrimaryCommander(candidate);
+  const candPartnerInfo = getCardPartnerInfo(candidate);
+  const isBackgroundCandidate = candPartnerInfo.partnerType === 'background';
+
+  if (cmdrs.length === 0) {
+    if (!isLegalPrimary) {
+      return {
+        canSwap: false,
+        swapMode: 'none',
+        reason: 'Only a Legendary Creature (or card that can be your commander) can be assigned as Commander.',
+      };
+    }
+    return { canSwap: true, swapMode: 'primary' };
+  }
+
+  const candId = getResolvedCardColorIdentity(candidate);
+
+  if (cmdrs.length === 1) {
+    if (!isLegalPrimary) {
+      return {
+        canSwap: false,
+        swapMode: 'none',
+        reason: 'Only a Legendary Creature (or card that can be your commander) can replace the current Commander.',
+      };
+    }
+    const cmdr0Id = getResolvedCardColorIdentity(cmdrs[0]);
+    if (doColorIdentitiesMatch(candId, cmdr0Id)) {
+      return {
+        canSwap: true,
+        swapMode: 'replace_all',
+        replacedCommanderName: cmdrs[0].name,
+      };
+    }
+    const fmt = (ids: string[]) => (ids.length > 0 ? ids.join('') : 'C');
+    return {
+      canSwap: false,
+      swapMode: 'none',
+      reason: `Color identity (${fmt(candId)}) must match current Commander "${cmdrs[0].name}" (${fmt(cmdr0Id)}).`,
+    };
+  }
+
+  // 2 (or more) partner commanders currently assigned
+  const cmdr0 = cmdrs[0];
+  const cmdr1 = cmdrs[1];
+  const id0 = getResolvedCardColorIdentity(cmdr0);
+  const id1 = getResolvedCardColorIdentity(cmdr1);
+  const combinedId = sortWUBRG(Array.from(new Set([...id0, ...id1])));
+
+  // First: allow swapping one partner slot if candidate matches that partner's color identity AND can partner with the other
+  if (isLegalPrimary || isBackgroundCandidate) {
+    if (doColorIdentitiesMatch(candId, id0) && canCardsPartnerTogether(candidate, cmdr1).canPartner) {
+      return {
+        canSwap: true,
+        swapMode: 'replace_partner_0',
+        replacedCommanderName: cmdr0.name,
+      };
+    }
+    if (doColorIdentitiesMatch(candId, id1) && canCardsPartnerTogether(cmdr0, candidate).canPartner) {
+      return {
+        canSwap: true,
+        swapMode: 'replace_partner_1',
+        replacedCommanderName: cmdr1.name,
+      };
+    }
+  }
+
+  if (!isLegalPrimary) {
+    return {
+      canSwap: false,
+      swapMode: 'none',
+      reason: 'Only a Legendary Creature (or legal commander) can be swapped in as Commander.',
+    };
+  }
+
+  // Next: allow a Legendary Creature whose color identity matches the combined pair or one of the partner commanders
+  if (
+    doColorIdentitiesMatch(candId, combinedId) ||
+    doColorIdentitiesMatch(candId, id0) ||
+    doColorIdentitiesMatch(candId, id1)
+  ) {
+    return {
+      canSwap: true,
+      swapMode: 'replace_all',
+      replacedCommanderName: cmdrs.map((c) => c.name).filter(Boolean).join(' // '),
+    };
+  }
+
+  const fmt = (ids: string[]) => (ids.length > 0 ? ids.join('') : 'C');
+  return {
+    canSwap: false,
+    swapMode: 'none',
+    reason: `Color identity (${fmt(candId)}) must match the current commander pair (${fmt(combinedId)}) or one of the partners (${fmt(id0)} / ${fmt(id1)}).`,
   };
 }
 
@@ -2382,9 +2758,13 @@ export function adjustDeckListBBCode(
   result = result.replace(/\[card\](.*?)\[\/card\]/gi, '$1');
 
   // If output does not contain category headers (e.g. 'Creature (10)'), categorize using deckCards
-  if (!/^[A-Za-z\s]+\s*\(\d+\)/m.test(result) && deckCards.length > 0) {
+  if (!/^[A-Za-z\s]+\s*\(\d+\)/m.test(result) && Array.isArray(deckCards) && deckCards.length > 0) {
     const cardMap = new Map<string, DeckCard>();
-    deckCards.forEach((c) => cardMap.set((c.name || '').toLowerCase().trim(), c));
+    deckCards.forEach((c) => {
+      if (c && typeof c.name === 'string' && c.name.trim()) {
+        cardMap.set(c.name.toLowerCase().trim(), c);
+      }
+    });
 
     const categoryOrder = [
       'Creature',

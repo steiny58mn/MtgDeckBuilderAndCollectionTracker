@@ -104,8 +104,9 @@ export const DeckList: React.FC<DeckListProps> = ({
     const seen = new Set<string>();
     let count = 0;
 
-    (d.cards || []).forEach((c) => {
-      const cat = (c.category || 'main').toLowerCase();
+    (Array.isArray(d?.cards) ? d.cards : []).forEach((c) => {
+      if (!c) return;
+      const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
       if (cat === 'maybeboard') return;
       if (canHaveAnyNumberOfCopies(c)) return;
 
@@ -135,10 +136,11 @@ export const DeckList: React.FC<DeckListProps> = ({
   const [newDeckFormat, setNewDeckFormat] = useState<MTGFormat>('commander');
   const [newDeckDesc, setNewDeckDesc] = useState('');
 
-  const activeDecksCount = React.useMemo(() => decks.filter((d) => !d.isArchived).length, [decks]);
-  const archivedDecksCount = React.useMemo(() => decks.filter((d) => Boolean(d.isArchived)).length, [decks]);
+  const safeDecks = React.useMemo(() => (Array.isArray(decks) ? decks.filter(Boolean) : []), [decks]);
+  const activeDecksCount = React.useMemo(() => safeDecks.filter((d) => !d.isArchived).length, [safeDecks]);
+  const archivedDecksCount = React.useMemo(() => safeDecks.filter((d) => Boolean(d.isArchived)).length, [safeDecks]);
 
-  const filteredDecks = decks
+  const filteredDecks = safeDecks
     .filter((d) => {
       const matchArchive =
         archiveFilter === 'all'
@@ -149,9 +151,9 @@ export const DeckList: React.FC<DeckListProps> = ({
       const matchFormat = filterFormat === 'all' || d.format === filterFormat;
       const matchSearch = 
         !searchQuery.trim() || 
-        (d.name || '').toLowerCase().includes(searchQuery.toLowerCase()) || 
-        d.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        d.commanderName?.toLowerCase().includes(searchQuery.toLowerCase());
+        (typeof d.name === 'string' ? d.name : '').toLowerCase().includes(searchQuery.toLowerCase()) || 
+        (typeof d.description === 'string' ? d.description : '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (typeof d.commanderName === 'string' ? d.commanderName : '').toLowerCase().includes(searchQuery.toLowerCase());
       return matchArchive && matchFormat && matchSearch;
     })
     .sort((a, b) => {
@@ -164,7 +166,7 @@ export const DeckList: React.FC<DeckListProps> = ({
         const timeB = b.updatedAt || b.createdAt || 0;
         if (timeB !== timeA) return timeB - timeA;
       }
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+      return String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { sensitivity: 'base', numeric: true });
     });
 
   useEffect(() => {
@@ -329,7 +331,7 @@ export const DeckList: React.FC<DeckListProps> = ({
             const stats = calculateDeckStats(deck);
             const completion = getDeckCompletion(deck);
             const inUseCount = getDeckInUseCount(deck);
-            const coverArt = deck.commanderArtUrl || deck.coverCardUrl || (deck.cards[0]?.imageUrl);
+            const coverArt = deck.commanderArtUrl || deck.coverCardUrl || (deck.cards?.[0]?.imageUrl);
 
             return (
               <div
@@ -351,13 +353,13 @@ export const DeckList: React.FC<DeckListProps> = ({
                   {coverArt ? (
                     <img
                       src={coverArt}
-                      alt={deck.name}
+                      alt={deck.name || 'Deck'}
                       className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
                         deck.isArchived ? 'saturate-50 opacity-80' : ''
                       }`}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        if (deck.cards[0]?.scryfallId && !e.currentTarget.src.includes('format=image')) {
+                        if (deck.cards?.[0]?.scryfallId && !e.currentTarget.src.includes('format=image')) {
                           e.currentTarget.src = `https://api.scryfall.com/cards/${deck.cards[0].scryfallId}?format=image&version=art_crop`;
                         } else {
                           e.currentTarget.style.display = 'none';

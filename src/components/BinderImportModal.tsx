@@ -26,7 +26,7 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
   const [binderMode, setBinderMode] = useState<'new' | 'existing'>('new');
   const [newBinderName, setNewBinderName] = useState('Imported Collection Binder');
   const [selectedBinderId, setSelectedBinderId] = useState<string>(
-    existingBinders[0]?.id || ''
+    (Array.isArray(existingBinders) ? existingBinders[0]?.id : '') || ''
   );
   const [isProcessing, setIsProcessing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -308,7 +308,7 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
               />
               <span>Create New Binder</span>
             </label>
-            {existingBinders.length > 0 && (
+            {Array.isArray(existingBinders) && existingBinders.length > 0 && (
               <label className="flex items-center gap-2 cursor-pointer text-slate-200">
                 <input
                   type="radio"
@@ -345,7 +345,7 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
                 onChange={(e) => setSelectedBinderId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
               >
-                {existingBinders.map((b) => (
+                {(Array.isArray(existingBinders) ? existingBinders : []).filter(Boolean).map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.cards?.length || 0} cards)
                   </option>

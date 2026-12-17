@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   X, 
   SlidersHorizontal, 
@@ -53,8 +53,8 @@ export const DeckStatsModal: React.FC<DeckStatsModalProps> = ({
 
   if (!isOpen) return null;
 
-  const totalPips = (Object.values(stats.colorPips) as number[]).reduce((a, b) => a + b, 0);
-  const sources = stats.manaSources || { W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, totalLands: 0, totalSources: 0 };
+  const totalPips = (Object.values(stats?.colorPips || {}) as number[]).reduce((a, b) => a + b, 0);
+  const sources = stats?.manaSources || { W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, totalLands: 0, totalSources: 0 };
   const totalSources = sources.W + sources.U + sources.B + sources.R + sources.G + sources.C;
 
   const colorConfig: Record<string, { bg: string; border: string; label: string; text: string }> = {

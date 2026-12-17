@@ -21,7 +21,7 @@ import { ManaCostBadge } from './ManaCostBadge';
 import { CardFlipOverlayButton } from './CardFlipOverlayButton';
 import { getCardNames } from '../utils/cardNameUtils';
 import { getBinderPrintingCounts } from '../utils/cardUtils';
-import { canHaveAnyNumberOfCopies, getDeckCommander, isCardLegalInCommander, getCardEffectiveColors, cardCanBeFoil, cardCanBeNonfoil } from '../utils/deckUtils';
+import { canHaveAnyNumberOfCopies, getDeckCommander, isCardLegalInCommander, getCardEffectiveColors, cardCanBeFoil, cardCanBeNonfoil, canAssignCardAsPartner, canSwapCardAsCommander } from '../utils/deckUtils';
 
 interface CardDetailModalProps {
   card: ScryfallCard | null;
@@ -718,10 +718,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             {/* Add to Deck - Only shown when in deck context or not restricted to binder */}
             {searchContext !== 'binder' && (
               activeDeck ? (() => {
-                const deckCopies = displayCard
-                  ? activeDeck.cards
-                      .filter((c) => c.name.toLowerCase() === displayCard.name.toLowerCase())
-                      .reduce((sum, c) => sum + c.quantity, 0)
+                const displayCardNameLower = typeof displayCard?.name === 'string' ? displayCard.name.toLowerCase() : '';
+                const deckCopies = displayCard && displayCardNameLower
+                  ? (Array.isArray(activeDeck.cards) ? activeDeck.cards : [])
+                      .filter((c) => c && typeof c.name === 'string' && c.name.toLowerCase() === displayCardNameLower)
+                      .reduce((sum, c) => sum + (c.quantity || 1), 0)
                   : 0;
 
                 const isUnlimited = canHaveAnyNumberOfCopies(displayCard);
@@ -844,17 +845,38 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                           <span>Maybe</span>
                         </button>
 
-                        {isCommanderFormat && !hasCommander && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeckAdd('commander')}
-                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-fuchsia-500/20 hover:bg-fuchsia-500 hover:text-slate-950 text-fuchsia-300 border border-fuchsia-500/40 cursor-pointer shadow-sm active:scale-95"
-                            title="Assign as Commander / Partner"
-                          >
-                            <Crown className="w-3.5 h-3.5 text-fuchsia-400" />
-                            <span>Assign as Commander</span>
-                          </button>
-                        )}
+                        {isCommanderFormat && (() => {
+                          const currentCmdrs = commanderInfo?.commanderCards || [];
+                          const canPartnerModal = canAssignCardAsPartner(displayCard, currentCmdrs).canAssign;
+                          const swapModal = canSwapCardAsCommander(displayCard, currentCmdrs);
+                          if (canPartnerModal) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleDeckAdd('commander')}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-gradient-to-r from-fuchsia-600 to-amber-600 hover:from-fuchsia-500 hover:to-amber-500 text-white border border-fuchsia-400/40 cursor-pointer shadow-sm active:scale-95"
+                                title={`Assign ${displayCard.name} as Partner Commander`}
+                              >
+                                <Crown className="w-3.5 h-3.5 text-amber-300" />
+                                <span>Assign as Partner</span>
+                              </button>
+                            );
+                          }
+                          if (swapModal.canSwap) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleDeckAdd('commander')}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-fuchsia-500/20 hover:bg-fuchsia-500 hover:text-slate-950 text-fuchsia-300 border border-fuchsia-500/40 cursor-pointer shadow-sm active:scale-95"
+                                title="Assign as Commander"
+                              >
+                                <Crown className="w-3.5 h-3.5 text-fuchsia-400" />
+                                <span>Assign as Commander</span>
+                              </button>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </div>
 
@@ -958,17 +980,17 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                       <Bookmark className="w-3.5 h-3.5 text-emerald-400" />
                       Add to Binder:
                     </span>
-                    {binders && binders.length > 0 ? (
+                    {binders && binders.filter(Boolean).length > 0 ? (
                       <select
                         value={currentEffectiveBinderId}
                         onChange={(e) => {
                           setLocalBinderId(e.target.value);
-                          const found = binders.find((b) => b.id === e.target.value);
+                          const found = binders.find((b) => b && b.id === e.target.value);
                           if (found && onSelectBinder) onSelectBinder(found);
                         }}
                         className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-500 cursor-pointer"
                       >
-                        {binders.map((b) => (
+                        {binders.filter(Boolean).map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.name}
                           </option>

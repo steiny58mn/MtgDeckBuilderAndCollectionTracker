@@ -696,10 +696,10 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
     // If user clicked an exact crossover/oracle autocomplete item (e.g. !"E. Honda, Sumo Champion" or !"Baldin, Century Herdmaster")
     // and crossoverPrints resolved all printings cleanly (both UB + In-Universe), return them ordered nicely!
     if (isExactCrossoverQuery && crossoverPrints.length > 0) {
-      const targetLower = nameTarget.toLowerCase();
+      const targetLower = String(nameTarget || '').toLowerCase();
       const sortedPrints = [...crossoverPrints].sort((a, b) => {
-        const aName = (getCardNames(a).actualName || a.name).toLowerCase();
-        const bName = (getCardNames(b).actualName || b.name).toLowerCase();
+        const aName = String(getCardNames(a).actualName || a?.name || '').toLowerCase();
+        const bName = String(getCardNames(b).actualName || b?.name || '').toLowerCase();
         const aExact = aName === targetLower || aName.split(/\s*\/\/\s*/)[0].trim() === targetLower ? 0 : 1;
         const bExact = bName === targetLower || bName.split(/\s*\/\/\s*/)[0].trim() === targetLower ? 0 : 1;
         if (aExact !== bExact) return aExact - bExact;
@@ -1458,13 +1458,20 @@ export async function fetchBatchCardsCollection(
 
   const isPopulatedCard = (c: any) => {
     if (!c) return false;
-    const rawType = (c.type_line || c.type || c.card_faces?.[0]?.type_line || '').trim();
+    const rawTypeSource = typeof c.type_line === 'string'
+      ? c.type_line
+      : typeof c.type === 'string'
+      ? c.type
+      : typeof c.card_faces?.[0]?.type_line === 'string'
+      ? c.card_faces[0].type_line
+      : '';
+    const rawType = rawTypeSource.trim();
     const hasValidType = Boolean(rawType) && rawType.toLowerCase() !== 'no card type found' && rawType.toLowerCase() !== 'card';
     const isConspiracy = isConspiracyCardName(c.name);
     const hasKnown = Boolean(getKnownCardType(c.name));
     const hasMeaningfulData = Boolean(
-      (c.mana_cost && c.mana_cost.trim() !== '') ||
-      (c.oracle_text && c.oracle_text.trim() !== '') ||
+      (typeof c.mana_cost === 'string' && c.mana_cost.trim() !== '') ||
+      (typeof c.oracle_text === 'string' && c.oracle_text.trim() !== '') ||
       (c.image_uris && (c.image_uris.normal || c.image_uris.large)) ||
       (c.image_url && typeof c.image_url === 'string' && c.image_url.trim() !== '')
     );

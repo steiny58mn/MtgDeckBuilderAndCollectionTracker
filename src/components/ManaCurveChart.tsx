@@ -16,8 +16,9 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
   selectedCmc,
   onSelectCmc,
 }) => {
-  const maxCurveCount = Math.max(1, ...stats.manaCurve.map((m) => m.count));
-  const totalPips = (Object.values(stats.colorPips) as number[]).reduce((a: number, b: number) => a + b, 0);
+  const manaCurve = Array.isArray(stats?.manaCurve) ? stats.manaCurve : [];
+  const maxCurveCount = Math.max(1, ...manaCurve.map((m) => m?.count || 0));
+  const totalPips = (Object.values(stats?.colorPips || {}) as number[]).reduce((a: number, b: number) => a + b, 0);
 
   const colorConfig: Record<string, { bg: string; label: string; text: string }> = {
     W: { bg: 'bg-amber-100', label: 'White', text: 'text-amber-200' },
@@ -80,7 +81,7 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
           <div>
             <span className="text-slate-400 block text-[10px] uppercase font-semibold text-right">Est. Market Value</span>
             <span className="text-base font-bold text-emerald-400 text-right block">
-              ${stats.totalPriceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              ${(Number(stats?.totalPriceUsd) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
         </div>
@@ -112,7 +113,7 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
         </div>
 
         <div className="h-28 flex items-end gap-2 pt-2 px-1">
-          {stats.manaCurve.map((item) => {
+          {manaCurve.map((item) => {
             const heightPct = Math.round((item.count / maxCurveCount) * 100);
             const isSelected = selectedCmc !== undefined && selectedCmc !== null && String(selectedCmc) === String(item.cmc);
 
@@ -164,7 +165,7 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
             <div>
               {/* Stacked Bar */}
               <div className="h-3 w-full bg-slate-800 rounded-full overflow-hidden flex shadow-inner mb-2">
-                {(Object.entries(stats.colorPips) as [string, number][]).map(([colorKey, count]) => {
+                {(Object.entries(stats?.colorPips || {}) as [string, number][]).map(([colorKey, count]) => {
                   if (count === 0) return null;
                   const pct = ((count / totalPips) * 100).toFixed(1);
                   return (
@@ -180,7 +181,7 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
 
               {/* Pip legend */}
               <div className="flex flex-wrap gap-2 text-[11px]">
-                {(Object.entries(stats.colorPips) as [string, number][]).map(([colorKey, count]) => {
+                {(Object.entries(stats?.colorPips || {}) as [string, number][]).map(([colorKey, count]) => {
                   if (count === 0) return null;
                   return (
                     <span key={colorKey} className="flex items-center gap-1 font-medium text-slate-300">
@@ -202,7 +203,7 @@ export const ManaCurveChart: React.FC<ManaCurveChartProps> = ({
             Card Types
           </span>
           <div className="flex flex-wrap gap-1.5">
-            {(Object.entries(stats.typeBreakdown) as [string, number][]).map(([typeName, count]) => {
+            {(Object.entries(stats?.typeBreakdown || {}) as [string, number][]).map(([typeName, count]) => {
               if (count === 0) return null;
               return (
                 <span

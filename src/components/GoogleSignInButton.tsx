@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AuthService, UserDto } from '../services/authService';
 import { GOOGLE_CLIENT_ID } from '../config/apiConfig';
 
@@ -39,13 +39,29 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
 
   const clientId = GOOGLE_CLIENT_ID;
 
-  // Ensure Google Identity Services script is loaded
+  // Ensure Google Identity Services script is loaded only when Google Client ID is configured
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !clientId) return;
 
     if (window.google?.accounts?.id) {
       setScriptLoaded(true);
       return;
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (!existingScript) {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = () => {
+        if (window.google?.accounts?.id) {
+          setScriptLoaded(true);
+        }
+      };
+      document.head.appendChild(script);
     }
 
     const checkInterval = setInterval(() => {
@@ -63,7 +79,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       clearInterval(checkInterval);
       clearTimeout(timer);
     };
-  }, []);
+  }, [clientId]);
 
   // Initialize and render Google button
   useEffect(() => {

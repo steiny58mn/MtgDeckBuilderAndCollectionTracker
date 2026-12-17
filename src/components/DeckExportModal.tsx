@@ -192,8 +192,8 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
   // Map of lowercased card name -> total owned quantity in collection
   const collectionCardMap = useMemo(() => {
     const map = new Map<string, number>();
-    collection.forEach((c) => {
-      if (c.name) {
+    (Array.isArray(collection) ? collection : []).forEach((c) => {
+      if (c && typeof c.name === 'string' && c.name) {
         const lower = c.name.trim().toLowerCase();
         map.set(lower, (map.get(lower) || 0) + (c.quantity || 1));
       }
@@ -202,13 +202,15 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
   }, [collection]);
 
   const getCardUniqueKey = useCallback((c: DeckCard, idx?: number): string => {
-    return c.id || `${c.name}__${c.category}__${c.set_name || ''}__${idx ?? 0}`;
+    if (!c) return `empty__${idx ?? 0}`;
+    return c.id || `${c.name || ''}__${c.category || 'main'}__${c.set_name || ''}__${idx ?? 0}`;
   }, []);
 
   // Cards eligible for proxy printing based on board scope (mainboard vs all)
   const eligibleDeckCards = useMemo(() => {
-    if (!deck?.cards) return [];
+    if (!Array.isArray(deck?.cards)) return [];
     return deck.cards
+      .filter((card): card is DeckCard => Boolean(card && typeof card === 'object'))
       .map((card, originalIndex) => ({
         card,
         key: getCardUniqueKey(card, originalIndex),
@@ -1816,7 +1818,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
               <div className="mt-3 flex-1 min-h-[220px] flex flex-col relative">
                 <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
                   <span>Output Preview</span>
-                  <span>{deck.cards.reduce((s, c) => s + c.quantity, 0)} total cards</span>
+                  <span>{(Array.isArray(deck?.cards) ? deck.cards : []).reduce((s, c) => s + (c?.quantity || 1), 0)} total cards</span>
                 </div>
                 <div className="flex-1 relative flex flex-col">
                   {isApiLoading && (

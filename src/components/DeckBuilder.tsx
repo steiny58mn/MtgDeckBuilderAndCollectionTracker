@@ -62,6 +62,9 @@ import {
   getCardPartnerInfo, 
   canCardsPartnerTogether, 
   canBePrimaryCommander,
+  canAssignCardAsPartner,
+  canSwapCardAsCommander,
+  getResolvedCardColorIdentity,
   canHaveAnyNumberOfCopies, 
   getCardCategorySortOrder,
   getCardEffectiveColors,
@@ -103,7 +106,7 @@ import { ChecklistPrintButtonGroup, getSavedPrintColumns } from './ChecklistPrin
 import { cardToScryfallCard } from '../utils/collectionCardUtils';
 import { CardFlipOverlayButton } from './CardFlipOverlayButton';
 
-const BinderChecklist = lazy(() => import('./BinderChecklist').then((m) => ({ default: m.BinderChecklist })));
+const DeckChecklist = lazy(() => import('./DeckChecklist').then((m) => ({ default: m.DeckChecklist })));
 const DeckStatsModal = lazy(() => import('./DeckStatsModal').then((m) => ({ default: m.DeckStatsModal })));
 const CommanderRecommendationsModal = lazy(() => import('./CommanderRecommendationsModal').then((m) => ({ default: m.CommanderRecommendationsModal })));
 const BinderChecklistModal = lazy(() => import('./BinderChecklistModal').then((m) => ({ default: m.BinderChecklistModal })));
@@ -388,11 +391,12 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       }
     }
     const safeTargetName = typeof cardName === 'string' ? cardName : '';
-    const existing = activeDeck.cards.find(
+    const safeCards = Array.isArray(activeDeck?.cards) ? activeDeck.cards.filter(Boolean) : [];
+    const existing = safeCards.find(
       (c) => (typeof c?.name === 'string' ? c.name : '').toLowerCase().trim() === safeTargetName.toLowerCase().trim() && c.category === category
     );
     if (existing) {
-      const updated = activeDeck.cards.map((c) => (c.id === existing.id ? { ...c, quantity: c.quantity + 1 } : c));
+      const updated = safeCards.map((c) => (c.id === existing.id ? { ...c, quantity: c.quantity + 1 } : c));
       onUpdateDeck({ ...activeDeck, cards: updated });
     } else {
       const isGc = GamechangerService.isKnownGamechanger(safeTargetName);
@@ -416,18 +420,30 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         game_changer_category: gcCategory,
         gameChangerCategory: gcCategory,
       };
-      onUpdateDeck({ ...activeDeck, cards: [...activeDeck.cards, newCard] });
+      onUpdateDeck({ ...activeDeck, cards: [...safeCards, newCard] });
     }
   };
 
   const handleExecuteSwap = (newCard: DeckCard) => {
     if (!cardToSwap) return;
-    const updatedCards = activeDeck.cards.map((c) => {
+    const allCards = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean);
+    if (cardToSwap.category === 'commander' || newCard.category === 'commander') {
+      const incoming = cardToSwap.category === 'commander' ? newCard : cardToSwap;
+      const currentCmdrs = allCards.filter((c) => c.category === 'commander');
+      const swapCheck = canSwapCardAsCommander(incoming, currentCmdrs);
+      if (!swapCheck.canSwap) {
+        setPriceRefreshMessage(swapCheck.reason || 'Card cannot be swapped in as Commander.');
+        setTimeout(() => setPriceRefreshMessage(null), 3500);
+        setCardToSwap(null);
+        return;
+      }
+    }
+    const updatedCards = allCards.map((c) => {
       if (c.id === cardToSwap.id) {
         return { ...c, category: newCard.category };
       }
       if (c.id === newCard.id) {
-        return { ...c, category: 'main' as DeckCategory };
+        return { ...c, category: cardToSwap.category === 'commander' ? ('commander' as DeckCategory) : ('main' as DeckCategory) };
       }
       return c;
     });
@@ -451,14 +467,14 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const activeDeck: Deck = (isHistoricalView && historicalDeck) ? historicalDeck : deck;
 
   const deckGamechangerHydrationKey = useMemo(
-    () => (activeDeck?.cards || []).map((c) => `${c.scryfallId || ''}:${c.name || ''}`).join('|'),
+    () => (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean).map((c) => `${c.scryfallId || ''}:${c.name || ''}`).join('|'),
     [activeDeck?.cards]
   );
 
   // Hydrate gamechanger flags & categories from Frostpoint API for active deck cards
   useEffect(() => {
     if (!activeDeck?.cards?.length) return;
-    GamechangerService.hydrateCardsFromApi(activeDeck.cards);
+    GamechangerService.hydrateCardsFromApi(activeDeck.cards.filter(Boolean));
   }, [activeDeck?.id, deckGamechangerHydrationKey]);
 
   const collectionLookup = useMemo(() => {
@@ -471,7 +487,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const gamechangers = useMemo(() => detectGamechangers(activeDeck), [activeDeck, gamechangerTick]);
   const totalGamechangerCards = useMemo(() => gamechangers.reduce((sum, g) => sum + (g.card.quantity || 1), 0), [gamechangers]);
 
-  const deckFormat = (activeDeck.format || 'commander').toLowerCase();
+  const deckFormat = (typeof activeDeck?.format === 'string' && activeDeck.format ? activeDeck.format : 'commander').toLowerCase();
 
   // Unified Watchlist: Detection of Gamechangers & Banned cards in the deck
   const watchlistItems = useMemo(() => {
@@ -499,8 +515,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     });
 
     // 2. Add banned cards in activeDeck format
-    (activeDeck.cards || []).forEach((c) => {
-      const cat = (c.category || 'main').toLowerCase();
+    (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).forEach((c) => {
+      if (!c) return;
+      const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
       if (cat === 'sideboard' || cat === 'maybeboard') return;
       const leg = c.legalities?.[deckFormat] || c.legalities?.[deckFormat.toLowerCase()];
       const isBanned = leg === 'banned';
@@ -579,10 +596,12 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     }
 
     effectiveDecks.forEach((d) => {
+      if (!d) return;
       // Archived decks remain accessible but do not count toward in-use collection totals
       if (d.isArchived) return;
-      (d.cards || []).forEach((c) => {
-        const cat = (c.category || 'main').toLowerCase();
+      (Array.isArray(d.cards) ? d.cards : []).forEach((c) => {
+        if (!c) return;
+        const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
         // Maybeboard is not part of the active deck and does not claim collection copies
         if (cat === 'maybeboard') return;
         // Basic lands have unlimited availability and should not trigger in-use warnings
@@ -630,8 +649,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     const seen = new Set<string>();
 
-    (activeDeck.cards || []).forEach((c) => {
-      const cat = (c.category || 'main').toLowerCase();
+    (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).forEach((c) => {
+      if (!c) return;
+      const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
       if (cat === 'maybeboard') return;
       if (canHaveAnyNumberOfCopies(c)) return;
 
@@ -668,12 +688,12 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
   const handlePrintDeckChecklist = useCallback((colsOverride?: 1 | 2 | 3 | 4) => {
     const activeBinderName = activeDeck.binderId && activeDeck.binderId !== 'all'
-      ? binders.find((b) => b.id === activeDeck.binderId)?.name || 'Selected Binder'
+      ? binders.find((b) => b && b.id === activeDeck.binderId)?.name || 'Selected Binder'
       : 'All Binders (Collection)';
 
     const effectiveCols = colsOverride || getSavedPrintColumns();
 
-    const printItems: ChecklistPrintItem[] = (activeDeck.cards || []).map((card) => {
+    const printItems: ChecklistPrintItem[] = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean).map((card) => {
       const canonicalName = getCardNames(card).oracleName || card.name;
       const cleanName = normalizeCardQuotes((typeof canonicalName === 'string' ? canonicalName : '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '')).trim().toLowerCase();
       const inCollection = getCardOwnedQuantity(card);
@@ -748,7 +768,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       columns: effectiveCols,
       items: printItems,
     });
-  }, [activeDeck, binders, getCardOwnedQuantity, crossDeckUsageMap, ownershipStats, deckCompletion]);
+  }, [activeDeck, binders, getCardOwnedQuantity, crossDeckUsageMap, ownershipStats, deckCompletion, sortCardsBy]);
 
   const selectedHistoryItem = historyList.find(
     (h) => (h.id || h.historyId) === selectedHistoryId || h.historyId === selectedHistoryId
@@ -827,21 +847,25 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     if (isHistoricalView) return { added: [], deleted: [] };
 
     const baseline = savedCards || [];
-    const current = activeDeck.cards || [];
+    const current = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean);
 
     const baselineMap = new Map<string, DeckCard>();
     const baselineKeyMap = new Map<string, DeckCard>();
     for (const b of baseline) {
+      if (!b) continue;
       baselineMap.set(b.id, b);
-      const key = `${b.scryfallId || b.name.toLowerCase()}_${b.category}`;
+      const bSafeName = typeof b.name === 'string' ? b.name.toLowerCase() : '';
+      const key = `${b.scryfallId || bSafeName}_${b.category}`;
       baselineKeyMap.set(key, b);
     }
 
     const currentMap = new Map<string, DeckCard>();
     const currentKeyMap = new Map<string, DeckCard>();
     for (const c of current) {
+      if (!c) continue;
       currentMap.set(c.id, c);
-      const key = `${c.scryfallId || c.name.toLowerCase()}_${c.category}`;
+      const cSafeName = typeof c.name === 'string' ? c.name.toLowerCase() : '';
+      const key = `${c.scryfallId || cSafeName}_${c.category}`;
       currentKeyMap.set(key, c);
     }
 
@@ -858,7 +882,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     // Find cards added or quantities increased
     for (const c of current) {
-      const match = baselineMap.get(c.id) || baselineKeyMap.get(`${c.scryfallId || c.name.toLowerCase()}_${c.category}`);
+      if (!c) continue;
+      const cSafeName = typeof c.name === 'string' ? c.name.toLowerCase() : '';
+      const match = baselineMap.get(c.id) || baselineKeyMap.get(`${c.scryfallId || cSafeName}_${c.category}`);
       if (!match) {
         added.push({
           card: c,
@@ -880,7 +906,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     // Find cards deleted or quantities decreased
     for (const b of baseline) {
-      const match = currentMap.get(b.id) || currentKeyMap.get(`${b.scryfallId || b.name.toLowerCase()}_${b.category}`);
+      if (!b) continue;
+      const bSafeName = typeof b.name === 'string' ? b.name.toLowerCase() : '';
+      const match = currentMap.get(b.id) || currentKeyMap.get(`${b.scryfallId || bSafeName}_${b.category}`);
       if (!match) {
         deleted.push({
           card: b,
@@ -1142,10 +1170,10 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   }, [selectedHistoryId, deck.id, historyList]);
 
   const currentDeckCardCount = useMemo(() => {
-    return (deck.cards || [])
-      .filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard')
+    return (Array.isArray(deck?.cards) ? deck.cards : [])
+      .filter((c) => c && (typeof c.category === 'string' ? c.category : 'main').toLowerCase() !== 'maybeboard')
       .reduce((sum, c) => sum + (c.quantity || 1), 0);
-  }, [deck.cards]);
+  }, [deck?.cards]);
 
   const hasLoadedSnapshotCards = (item?: DeckHistoryItem | null): boolean => {
     if (!item || !Array.isArray(item.cards)) return false;
@@ -1317,28 +1345,30 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     setDraggedCardId(null);
     if (!cardId) return;
 
-    const card = deck.cards.find((c) => c.id === cardId);
+    const card = (Array.isArray(deck?.cards) ? deck.cards : []).find((c) => c && c.id === cardId);
     if (!card) return;
 
     if (card.category === targetCategory) return;
 
     handleChangeCardCategory(cardId, targetCategory);
-    setPriceRefreshMessage(`Moved "${card.name}" to ${targetCategory === 'commander' ? 'Commander' : targetCategory.charAt(0).toUpperCase() + targetCategory.slice(1)}`);
-    setTimeout(() => setPriceRefreshMessage(null), 3000);
+    if (targetCategory !== 'commander') {
+      setPriceRefreshMessage(`Moved "${card.name}" to ${targetCategory.charAt(0).toUpperCase() + targetCategory.slice(1)}`);
+      setTimeout(() => setPriceRefreshMessage(null), 3000);
+    }
   };
 
   const stats = calculateDeckStats(activeDeck, statsScope);
 
   // Commander calculations
-  const commanderCards = activeDeck.cards.filter((c) => c.category === 'commander');
+  const commanderCards = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter((c) => c && c.category === 'commander');
   const firstCmdrPartnerInfo = commanderCards.length === 1 ? getCardPartnerInfo(commanderCards[0]) : null;
   const commanderName = commanderCards.length > 1
     ? commanderCards.map((c) => c.name).join(' // ')
     : commanderCards[0]?.name || deck.commanderName;
-  const isCommanderDeck = (deck.format || format || '').toLowerCase() === 'commander' || commanderCards.length > 0;
+  const isCommanderDeck = (typeof deck?.format === 'string' ? deck.format : (typeof format === 'string' ? format : '')).toLowerCase() === 'commander' || commanderCards.length > 0;
 
   const deckColorIdentity = useMemo(() => {
-    const cmdrCards = activeDeck.cards.filter((c) => c.category === 'commander');
+    const cmdrCards = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter((c) => c && c.category === 'commander');
     if (cmdrCards.length > 0) {
       const pips: string[] = [];
       cmdrCards.forEach((c) => {
@@ -1382,7 +1412,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   const handleUpdateCardQuantity = (cardId: string, delta: number) => {
-    const existingCards = [...deck.cards];
+    const existingCards = [...(Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [])];
     const idx = existingCards.findIndex((c) => c.id === cardId);
     if (idx === -1) return;
 
@@ -1464,11 +1494,18 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     if (newCategory === 'commander') {
       const currentCmdrs = existingCards.filter((c) => c.category === 'commander' && c.id !== cardId);
-      if (currentCmdrs.length === 1 && canCardsPartnerTogether(currentCmdrs[0], existingCards[idx]).canPartner) {
+      const partnerCheck = canAssignCardAsPartner(existingCards[idx], currentCmdrs);
+      if (partnerCheck.canAssign) {
         handleAssignAsPartner(cardId);
         return;
       }
-      handleAssignAsCommander(cardId);
+      const swapCheck = canSwapCardAsCommander(existingCards[idx], currentCmdrs);
+      if (swapCheck.canSwap) {
+        handleAssignAsCommander(cardId);
+        return;
+      }
+      setPriceRefreshMessage(swapCheck.reason || 'Card cannot be assigned as Commander.');
+      setTimeout(() => setPriceRefreshMessage(null), 3500);
       return;
     }
 
@@ -1569,11 +1606,35 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const idx = existingCards.findIndex((c) => c.id === cardId);
     if (idx === -1) return;
     const targetCard = existingCards[idx];
+    const currentCmdrs = existingCards.filter((c) => c.category === 'commander' && c.id !== cardId);
 
-    // Demote any existing commanders to 'main'
-    for (let i = 0; i < existingCards.length; i++) {
-      if (existingCards[i].category === 'commander' && existingCards[i].id !== cardId) {
-        existingCards[i] = { ...existingCards[i], category: 'main' };
+    const swapCheck = canSwapCardAsCommander(targetCard, currentCmdrs);
+    if (!swapCheck.canSwap) {
+      setPriceRefreshMessage(swapCheck.reason || 'Card cannot be assigned as Commander.');
+      setTimeout(() => setPriceRefreshMessage(null), 3500);
+      return;
+    }
+
+    if (swapCheck.swapMode === 'replace_partner_0' && currentCmdrs[0]) {
+      const replaceId = currentCmdrs[0].id;
+      for (let i = 0; i < existingCards.length; i++) {
+        if (existingCards[i].id === replaceId) {
+          existingCards[i] = { ...existingCards[i], category: 'main' };
+        }
+      }
+    } else if (swapCheck.swapMode === 'replace_partner_1' && currentCmdrs[1]) {
+      const replaceId = currentCmdrs[1].id;
+      for (let i = 0; i < existingCards.length; i++) {
+        if (existingCards[i].id === replaceId) {
+          existingCards[i] = { ...existingCards[i], category: 'main' };
+        }
+      }
+    } else {
+      // Demote any existing commanders to 'main'
+      for (let i = 0; i < existingCards.length; i++) {
+        if (existingCards[i].category === 'commander' && existingCards[i].id !== cardId) {
+          existingCards[i] = { ...existingCards[i], category: 'main' };
+        }
       }
     }
 
@@ -1584,21 +1645,23 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       quantity: 1,
     };
 
-    const cmdrIdentity = sortWUBRG(
-      targetCard.color_identity && targetCard.color_identity.length > 0
-        ? targetCard.color_identity
-        : (targetCard.colors || [])
+    const updatedCmdrs = existingCards.filter((c) => c.category === 'commander');
+    const combinedIdentity = sortWUBRG(
+      Array.from(new Set(updatedCmdrs.flatMap((c) => getResolvedCardColorIdentity(c))))
     );
+    const primaryCmdr = updatedCmdrs[0] || targetCard;
 
     const updatedDeck: Deck = {
       ...deck,
       format: 'commander',
       cards: existingCards,
-      commanderName: targetCard.name,
-      commanderArtUrl: targetCard.imageUrl || deck.commanderArtUrl,
-      commanderId: targetCard.scryfallId,
-      commanderColorIdentity: cmdrIdentity,
-      coverCardUrl: targetCard.imageUrl || deck.coverCardUrl,
+      commanderName: updatedCmdrs.length > 1
+        ? updatedCmdrs.map((c) => c.name).join(' // ')
+        : primaryCmdr.name,
+      commanderArtUrl: primaryCmdr.imageUrl || deck.commanderArtUrl,
+      commanderId: primaryCmdr.scryfallId,
+      commanderColorIdentity: combinedIdentity,
+      coverCardUrl: primaryCmdr.imageUrl || deck.coverCardUrl,
       updatedAt: Date.now(),
     };
 
@@ -1606,7 +1669,12 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     onUpdateDeck(updatedDeck);
     setHasUnsavedChanges(true);
     DeckService.setDeckHasUnsavedChanges(deck.id, true);
-    setPriceRefreshMessage(`Assigned "${targetCard.name}" as Commander.`);
+    const swapMsg =
+      (swapCheck.swapMode === 'replace_partner_0' || swapCheck.swapMode === 'replace_partner_1') &&
+      swapCheck.replacedCommanderName
+        ? `Swapped "${targetCard.name}" in for "${swapCheck.replacedCommanderName}".`
+        : `Assigned "${targetCard.name}" as Commander.`;
+    setPriceRefreshMessage(swapMsg);
     setTimeout(() => setPriceRefreshMessage(null), 3000);
   };
 
@@ -1617,13 +1685,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const targetCard = existingCards[idx];
     const currentCmdrs = existingCards.filter((c) => c.category === 'commander' && c.id !== cardId);
 
-    if (currentCmdrs.length === 0) {
-      handleAssignAsCommander(cardId);
-      return;
-    }
-
-    const partnerCheck = canCardsPartnerTogether(currentCmdrs[0], targetCard);
-    if (!partnerCheck.canPartner) {
+    const partnerCheck = canAssignCardAsPartner(targetCard, currentCmdrs);
+    if (!partnerCheck.canAssign) {
       setPriceRefreshMessage(partnerCheck.reason || 'These cards cannot partner together.');
       setTimeout(() => setPriceRefreshMessage(null), 3500);
       return;
@@ -1637,15 +1700,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     const updatedCmdrs = [currentCmdrs[0], existingCards[idx]];
     const combinedIdentity = sortWUBRG(
-      Array.from(
-        new Set(
-          updatedCmdrs.flatMap((c) => {
-            if (c.color_identity && c.color_identity.length > 0) return c.color_identity;
-            if (c.colors && c.colors.length > 0) return c.colors;
-            return [];
-          })
-        )
-      )
+      Array.from(new Set(updatedCmdrs.flatMap((c) => getResolvedCardColorIdentity(c))))
     );
 
     const updatedDeck: Deck = {
@@ -1976,27 +2031,22 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   // Main cards include all mainboard cards; commanders are kept separate in their own panel at the top
-  const rawMainCards = sortCards(activeDeck.cards.filter((c) => c.category === 'main'));
-  const rawSideCards = sortCards(activeDeck.cards.filter((c) => c.category === 'sideboard'));
-  const rawMaybeCards = sortCards(activeDeck.cards.filter((c) => c.category === 'maybeboard'));
+  const safeActiveCards = (Array.isArray(activeDeck?.cards) ? activeDeck.cards : []).filter(Boolean);
+  const rawMainCards = sortCards(safeActiveCards.filter((c) => c.category === 'main'));
+  const rawSideCards = sortCards(safeActiveCards.filter((c) => c.category === 'sideboard'));
+  const rawMaybeCards = sortCards(safeActiveCards.filter((c) => c.category === 'maybeboard'));
 
   const mainCards = rawMainCards.filter(matchesCardFilter);
   const sideCards = rawSideCards.filter(matchesCardFilter);
   const maybeCards = rawMaybeCards.filter(matchesCardFilter);
 
+  const canShowAssignPartnerButton = (c: DeckCard) => {
+    if (!isCommanderDeck) return false;
+    return canAssignCardAsPartner(c, commanderCards).canAssign;
+  };
+
   const canShowAssignCommanderButton = (c: DeckCard) => {
-    if (commanderCards.some((cmdr) => cmdr.id === c.id)) return false;
-    const cleanName = String(c?.name || '').split(' // ')[0].trim().toLowerCase();
-    if (commanderCards.some((cmdr) => String(cmdr?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName)) {
-      return false;
-    }
-    if (c.category === 'sideboard' || c.category === 'maybeboard') {
-      return canBePrimaryCommander(c);
-    }
-    if (isCommanderDeck) {
-      return canBePrimaryCommander(c);
-    }
-    return activeDeck.cards.length > 0;
+    return canSwapCardAsCommander(c, commanderCards).canSwap;
   };
 
   // Subgroup mainboard cards by Type (with cards sorted alphabetically by name within each category)
@@ -2242,7 +2292,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {commanderName && deck.name.trim().toLowerCase() !== commanderName.trim().toLowerCase() && (
+            {commanderName && (deck.name || '').trim().toLowerCase() !== commanderName.trim().toLowerCase() && (
               <button
                 type="button"
                 onClick={handleUpdateDeckNameToCommander}
@@ -3592,17 +3642,21 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden p-3 sm:p-4">
           <Suspense
             fallback={
-              <div className="py-12 text-center text-xs text-slate-400">Loading binder checklist…</div>
+              <div className="py-12 text-center text-xs text-slate-400">Loading deck checklist…</div>
             }
           >
-            <BinderChecklist
-              cards={collectionCards}
+            <DeckChecklist
+              deck={activeDeck}
               binders={binders}
               selectedBinderId={activeDeck.binderId || 'all'}
               onSelectBinderId={handleSelectBinderId}
-              onUpdateCollectionCard={handleUpdateCollectionCardFromModal}
-              onSelectCard={(c) => onSelectCard(cardToScryfallCard(c), 'binder')}
-              activeDeck={activeDeck}
+              getCardOwnedQuantity={getCardOwnedQuantity}
+              crossDeckUsageMap={crossDeckUsageMap}
+              ownershipStats={ownershipStats}
+              completionPct={deckCompletion.pct}
+              onPrintChecklist={handlePrintDeckChecklist}
+              onSelectCard={(c) => onSelectCard(toScryfallCard(c), 'deck')}
+              onOpenBinderChecklist={() => setShowBinderChecklistModal(true)}
             />
           </Suspense>
         </div>
@@ -3663,7 +3717,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               ))}
           </div>
 
-          {deck.cards.length === 0 && (
+          {(!Array.isArray(deck?.cards) || deck.cards.length === 0) && (
             <div className="p-12 text-center bg-slate-900/40 rounded-2xl border border-slate-800 text-slate-400 space-y-3">
               <Layers className="w-8 h-8 mx-auto text-slate-600" />
               <p className="text-xs font-medium">Your deck is empty. Click &quot;Add Cards&quot; to search or import a complete decklist.</p>
@@ -4862,19 +4916,26 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   </button>
                 )}
                 {/* Crown in category selector in Pile View */}
-                {canShowAssignCommanderButton(card) && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleAssignAsCommander(card.id);
-                    }}
-                    className="p-1 text-center text-fuchsia-400 hover:text-white hover:bg-fuchsia-600/50 transition-colors cursor-pointer"
-                    title="Assign as Commander"
-                  >
-                    <Crown className="w-3 h-3" />
-                  </button>
-                )}
+                {(canShowAssignPartnerButton(card) || canShowAssignCommanderButton(card)) && (() => {
+                  const canPartnerPile = canShowAssignPartnerButton(card);
+                  return (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (canPartnerPile) {
+                          handleAssignAsPartner(card.id);
+                        } else {
+                          handleAssignAsCommander(card.id);
+                        }
+                      }}
+                      className="p-1 text-center text-fuchsia-400 hover:text-white hover:bg-fuchsia-600/50 transition-colors cursor-pointer"
+                      title={canPartnerPile ? 'Assign as Partner Commander' : 'Assign as Commander'}
+                    >
+                      <Crown className="w-3 h-3" />
+                    </button>
+                  );
+                })()}
                 {card.category !== 'sideboard' && (
                   <button
                     type="button"
@@ -4919,25 +4980,41 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           </div>
         </div>
 
-        {/* Bottom Action Bar in Pile View: Full-width Assign as Commander Button */}
-        {canShowAssignCommanderButton(card) && (
+        {/* Bottom Action Bar in Pile View: Full-width Assign as Commander / Partner Buttons */}
+        {(canShowAssignCommanderButton(card) || canShowAssignPartnerButton(card)) && (
           <div
-            className={`absolute bottom-1.5 inset-x-1.5 z-30 transition-all duration-150 pointer-events-auto ${
+            className={`absolute bottom-1.5 inset-x-1.5 z-30 flex flex-col gap-1 transition-all duration-150 pointer-events-auto ${
               isActive ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1 scale-95 pointer-events-none'
             }`}
           >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleAssignAsCommander(card.id);
-              }}
-              className="w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-bold shadow-lg transition-all cursor-pointer backdrop-blur-xs border bg-fuchsia-600/95 hover:bg-fuchsia-500 text-white border-fuchsia-400/70 shadow-fuchsia-500/25"
-              title="Assign this card as Commander"
-            >
-              <Crown className="w-3 h-3 text-amber-300" />
-              <span>Assign as Commander</span>
-            </button>
+            {canShowAssignCommanderButton(card) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAssignAsCommander(card.id);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-bold shadow-lg transition-all cursor-pointer backdrop-blur-xs border bg-fuchsia-600/95 hover:bg-fuchsia-500 text-white border-fuchsia-400/70 shadow-fuchsia-500/25"
+                title="Assign this card as Commander"
+              >
+                <Crown className="w-3 h-3 text-amber-300" />
+                <span>Assign as Commander</span>
+              </button>
+            )}
+            {canShowAssignPartnerButton(card) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAssignAsPartner(card.id);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-bold shadow-lg transition-all cursor-pointer backdrop-blur-xs border bg-gradient-to-r from-fuchsia-600 to-amber-600 hover:from-fuchsia-500 hover:to-amber-500 text-white border-fuchsia-400/70 shadow-fuchsia-500/25"
+                title={`Assign ${card.name} as Partner Commander`}
+              >
+                <Crown className="w-3 h-3 text-amber-300" />
+                <span>Assign as Partner</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -5027,9 +5104,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const artThumbUrl = getCardArtThumbnailUrl(card);
 
     const isThisCommander = card.category === 'commander';
-    const canAddAsCommander =
-      (isCommanderDeck || deck.cards.length > 0) &&
-      !isThisCommander;
+    const canPartnerRow = canShowAssignPartnerButton(card);
+    const canSwapCmdrRow = canShowAssignCommanderButton(card);
+    const canAddAsCommander = !isThisCommander && (canPartnerRow || canSwapCmdrRow);
 
     return (
       <div
@@ -5307,9 +5384,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                     )}
                     {canAddAsCommander && (
                       <button
-                        onClick={() => handleChangeCardCategory(card.id, 'commander')}
+                        onClick={() => canPartnerRow ? handleAssignAsPartner(card.id) : handleAssignAsCommander(card.id)}
                         className="p-1.5 transition-colors text-slate-400 hover:bg-slate-800 hover:text-fuchsia-300 cursor-pointer"
-                        title={commanderCards.length === 1 ? 'Designate as Partner Commander' : 'Designate as Commander'}
+                        title={canPartnerRow ? 'Assign as Partner Commander' : 'Assign as Commander'}
                       >
                         <Crown className="w-3.5 h-3.5" />
                       </button>
@@ -5344,7 +5421,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 )}
 
                 {/* Assign as Commander Button */}
-                {canShowAssignCommanderButton(card) && (
+                {canSwapCmdrRow && (
                   <button
                     type="button"
                     onClick={() => handleAssignAsCommander(card.id)}
@@ -5357,7 +5434,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 )}
 
                 {/* Assign as Partner Button */}
-                {!isThisCommander && isCommanderDeck && commanderCards.length === 1 && canCardsPartnerTogether(commanderCards[0], card).canPartner && (
+                {canPartnerRow && (
                   <button
                     type="button"
                     onClick={() => handleAssignAsPartner(card.id)}
@@ -5393,9 +5470,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const isFlipped = Boolean(backImgUrl && flippedDeckCardIds.has(card.id));
     const activeGridImgUrl = isFlipped && backImgUrl ? backImgUrl : (thumbUrl || 'https://cards.scryfall.io/back.jpg');
     const isThisCommander = card.category === 'commander';
-    const canAddAsCommander =
-      (isCommanderDeck || deck.cards.length > 0) &&
-      !isThisCommander;
+    const canPartnerGrid = canShowAssignPartnerButton(card);
+    const canSwapCmdrGrid = canShowAssignCommanderButton(card);
+    const canAddAsCommander = !isThisCommander && (canPartnerGrid || canSwapCmdrGrid);
 
     return (
       <div
@@ -5652,9 +5729,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               {canAddAsCommander && (
                 <button
                   type="button"
-                  onClick={() => handleChangeCardCategory(card.id, 'commander')}
+                  onClick={() => canPartnerGrid ? handleAssignAsPartner(card.id) : handleAssignAsCommander(card.id)}
                   className="flex-1 py-1 flex items-center justify-center transition-colors text-fuchsia-400 hover:bg-slate-800 hover:text-fuchsia-300 cursor-pointer"
-                  title={commanderCards.length === 1 ? 'Designate as Partner Commander' : 'Designate as Commander'}
+                  title={canPartnerGrid ? 'Assign as Partner Commander' : 'Assign as Commander'}
                 >
                   <Crown className="w-3.5 h-3.5" />
                 </button>
@@ -5685,7 +5762,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           )}
 
           {/* Dedicated Assign as Commander button in Grid View */}
-          {canShowAssignCommanderButton(card) && (
+          {canSwapCmdrGrid && (
             <button
               type="button"
               onClick={() => handleAssignAsCommander(card.id)}
@@ -5698,7 +5775,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           )}
 
           {/* Dedicated Assign as Partner button in Grid View */}
-          {!isThisCommander && isCommanderDeck && commanderCards.length === 1 && canCardsPartnerTogether(commanderCards[0], card).canPartner && (
+          {canPartnerGrid && (
             <button
               type="button"
               onClick={() => handleAssignAsPartner(card.id)}

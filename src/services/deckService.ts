@@ -184,12 +184,15 @@ export function normalizeCard(card: any): DeckCard {
   const colors = getCardEffectiveColors(card.name ? { ...card, layout: card.layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
   const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
   const quantity = typeof card.quantity === 'number' ? card.quantity : (typeof card.Quantity === 'number' ? card.Quantity : 1);
-  const category = (card.category || card.Category || 'main').toLowerCase();
+  const category = (typeof card.category === 'string' ? card.category : (typeof card.Category === 'string' ? card.Category : 'main')).toLowerCase();
   const imageUrl = card.imageUrl || card.ImageUrl || cached?.image_uris?.normal || cached?.card_faces?.[0]?.image_uris?.normal;
 
   const verifiedGc = GamechangerService.getVerifiedStatus(card) ?? GamechangerService.getVerifiedStatus(cached);
   const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(card) || isCardGamechanger(cached));
   const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(card) ?? getCardGamechangerCategory(cached) ?? null;
+
+  const rawSetCandidate = card.set || card.Set || (cachedById ? cachedById.set : '') || '';
+  const safeSet = (typeof rawSetCandidate === 'string' ? rawSetCandidate : String(rawSetCandidate || '')).toLowerCase();
 
   return {
     ...card,
@@ -200,7 +203,7 @@ export function normalizeCard(card: any): DeckCard {
     printedName: card.printedName || card.printed_name || card.PrintedName || undefined,
     flavor_name: card.flavor_name || card.flavorName || card.FlavorName || undefined,
     flavorName: card.flavorName || card.flavor_name || card.FlavorName || undefined,
-    set: (card.set || card.Set || (cachedById ? cachedById.set : '') || '').toLowerCase(),
+    set: safeSet,
     set_name: setName,
     setName,
     collector_number: collectorNumber,
@@ -268,7 +271,9 @@ function writeArchivedDeckFlag(deckId: string, isArchived: boolean, archivedAt?:
 export function normalizeDeck(deck: any): Deck {
   if (!deck || typeof deck !== 'object') return deck;
   const rawCards = deck.cards || deck.Cards || [];
-  const cards = Array.isArray(rawCards) ? rawCards.map(normalizeCard) : [];
+  const cards = Array.isArray(rawCards)
+    ? rawCards.filter((c: any) => c && typeof c === 'object').map(normalizeCard)
+    : [];
 
   const deckId = deck.id || deck.Id || deck.deckId || deck.DeckId || '';
 
@@ -326,9 +331,9 @@ export function normalizeDeck(deck: any): Deck {
   return {
     ...deck,
     id: deckId,
-    name: deck.name || deck.Name || 'Untitled Deck',
+    name: (typeof deck.name === 'string' && deck.name) ? deck.name : ((typeof deck.Name === 'string' && deck.Name) ? deck.Name : 'Untitled Deck'),
     description: deck.description ?? deck.Description,
-    format: (deck.format || deck.Format || 'commander').toLowerCase() as any,
+    format: (typeof deck.format === 'string' ? deck.format : (typeof deck.Format === 'string' ? deck.Format : 'commander')).toLowerCase() as any,
     commanderId: deck.commanderId ?? deck.CommanderId,
     commanderName: deck.commanderName ?? deck.CommanderName,
     commanderArtUrl: deck.commanderArtUrl ?? deck.CommanderArtUrl,
@@ -345,7 +350,7 @@ export function normalizeDeck(deck: any): Deck {
   };
 }
 
-export const isInvalidType = (t?: string): boolean => !t || t.trim().toLowerCase() === 'no card type found';
+export const isInvalidType = (t?: string): boolean => !t || typeof t !== 'string' || t.trim().toLowerCase() === 'no card type found';
 
 /**
  * Normalizes a collection / binder card from remote C# API or local state.
@@ -363,7 +368,8 @@ export function normalizeBinderCard(card: any): CollectionCard {
   const knownType = getKnownCardType(card.name);
 
   // Preserve card's specific version / edition strictly - NEVER overwrite set/collectorNumber from generic name cache!
-  const set = (card.set || card.Set || (cachedById ? cachedById.set : '') || '').toLowerCase();
+  const rawBinderSet = card.set || card.Set || (cachedById ? cachedById.set : '') || '';
+  const set = (typeof rawBinderSet === 'string' ? rawBinderSet : String(rawBinderSet || '')).toLowerCase();
   const setName = card.setName || card.set_name || card.SetName || (cachedById ? cachedById.set_name : '') || '';
   const collectorNumber = card.collectorNumber || card.collector_number || card.CollectorNumber || (cachedById ? cachedById.collector_number : '') || '';
   const scryfallId = card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '';
@@ -453,9 +459,12 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
   const isInvalidType = isInvalidCardType;
 
   const needsEnrichment = deck.cards.some((c) => {
-    const rawType = c.type_line || c.typeLine || '';
+    if (!c || typeof c !== 'object') return false;
+    const rawTypeCandidate = c.type_line || c.typeLine || '';
+    const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
     const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType);
-    const hasColorOrMana = Boolean((c.mana_cost || c.manaCost || '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
+    const rawManaCandidate = c.mana_cost || c.manaCost || '';
+    const hasColorOrMana = Boolean((typeof rawManaCandidate === 'string' ? rawManaCandidate : '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
     const isLand = isCardLand(c);
     const isConspiracy = isConspiracyCardName(c.name);
     if (isConspiracy && rawType.toLowerCase() !== 'conspiracy') return true;
@@ -467,7 +476,7 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
   }
 
   try {
-    const validCards = deck.cards.filter((c) => Boolean(c.name));
+    const validCards = deck.cards.filter((c) => Boolean(c && c.name));
     if (validCards.length === 0) return deck;
 
     const cardsToFetch = validCards.map((c) => ({
@@ -826,13 +835,15 @@ export async function getRemoteDecks(): Promise<Deck[]> {
       return [];
     }
 
-    const normalizedDecks: Deck[] = data.map(normalizeDeck);
+    const normalizedDecks: Deck[] = data
+      .filter((d: any) => d && typeof d === 'object')
+      .map(normalizeDeck);
 
     console.log(`[DeckService] ✅ Loaded ${normalizedDecks.length} deck(s) from server (${durationMs}ms):`, normalizedDecks.map((d: any) => ({
       id: d.id,
       name: d.name,
       format: d.format,
-      cardCount: d.cards?.reduce((sum: number, c: any) => sum + (c.quantity || 1), 0) || 0,
+      cardCount: Array.isArray(d.cards) ? d.cards.reduce((sum: number, c: any) => sum + (c?.quantity || 1), 0) : 0,
       vaultId: (d as any).vaultId ?? '(none/null)',
       userId: (d as any).userId ?? '(none/null)',
     })));
@@ -1036,8 +1047,8 @@ export function normalizeHistoryItem(item: any): DeckHistoryItem {
     id: historyId,
     historyId: historyId,
     deckId: deckId,
-    name: item.name || item.Name || '',
-    format: (item.format || item.Format || 'commander').toLowerCase(),
+    name: (typeof item.name === 'string' ? item.name : (typeof item.Name === 'string' ? item.Name : '')),
+    format: (typeof item.format === 'string' ? item.format : (typeof item.Format === 'string' ? item.Format : 'commander')).toLowerCase(),
     archivedAt: archivedAtNum,
     createdAt: createdAtNum,
     updatedAt: updatedAtNum,
@@ -1047,11 +1058,15 @@ export function normalizeHistoryItem(item: any): DeckHistoryItem {
     commanderColorIdentity: item.commanderColorIdentity ?? item.CommanderColorIdentity ?? [],
     cardCount: (() => {
       const rawCards = item.cards ?? item.Cards;
-      const sum = Array.isArray(rawCards) ? rawCards.filter((c: any) => ((c.category || c.Category || 'main').toLowerCase()) !== 'maybeboard').reduce((s: number, c: any) => s + (c.quantity || c.Quantity || 1), 0) : undefined;
+      const sum = Array.isArray(rawCards)
+        ? rawCards
+            .filter((c: any) => c && typeof c === 'object' && ((typeof c.category === 'string' ? c.category : (typeof c.Category === 'string' ? c.Category : 'main')).toLowerCase()) !== 'maybeboard')
+            .reduce((s: number, c: any) => s + (c.quantity || c.Quantity || 1), 0)
+        : undefined;
       return sum ?? item.cardCount ?? item.CardCount ?? item.totalCards ?? item.TotalCards;
     })(),
     changeSummary: item.changeSummary ?? item.ChangeSummary,
-    cards: (Array.isArray(item.cards ?? item.Cards) ? (item.cards ?? item.Cards).map(normalizeCard) : []),
+    cards: (Array.isArray(item.cards ?? item.Cards) ? (item.cards ?? item.Cards).filter((c: any) => c && typeof c === 'object').map(normalizeCard) : []),
   };
 }
 
@@ -1090,7 +1105,9 @@ export async function getRemoteDeckHistory(
       return [];
     }
 
-    const normalized = data.map(normalizeHistoryItem);
+    const normalized = data
+      .filter((h: any) => h && typeof h === 'object')
+      .map(normalizeHistoryItem);
     console.log(`[DeckService] ✅ Loaded ${normalized.length} history snapshot(s) (${durationMs}ms)`);
     console.groupEnd();
     return normalized;
@@ -1605,9 +1622,9 @@ function areDeckMetadataAndDetailsEqual(deckA: Deck, deckB: Deck): boolean {
  * - Excludes maybeboard cards
  */
 export function formatCardsForDeckListApi(deck: Deck): string {
-  if (!deck || !deck.cards) return '';
+  if (!deck || !Array.isArray(deck.cards)) return '';
 
-  const cards = deck.cards;
+  const cards = deck.cards.filter((c): c is DeckCard => Boolean(c && typeof c === 'object'));
   let commanderCards = cards.filter((c) => c.category === 'commander');
   let mainCards = cards.filter((c) => c.category === 'main');
   const sideCards = cards.filter((c) => c.category === 'sideboard');
@@ -1806,8 +1823,8 @@ function generateLocalDeckComparisonDiff(
     }
   }
 
-  cuts.sort((a, b) => a.name.localeCompare(b.name));
-  adds.sort((a, b) => a.name.localeCompare(b.name));
+  cuts.sort((a, b) => (a?.name || '').localeCompare(b?.name || ''));
+  adds.sort((a, b) => (a?.name || '').localeCompare(b?.name || ''));
 
   const lines: string[] = [`[deck=${deckName || 'Deck Comparison'}]`];
   lines.push('CUTS');
@@ -1875,10 +1892,15 @@ export async function compareDeckFilesApi(
     return fd;
   };
 
+  const safeFirstContent = typeof firstFileContent === 'string' ? firstFileContent : String(firstFileContent ?? '');
+  const safeSecondContent = typeof secondFileContent === 'string' ? secondFileContent : String(secondFileContent ?? '');
+  const safeFirstName = (typeof firstFileName === 'string' && firstFileName.trim()) ? firstFileName.trim() : 'version1.txt';
+  const safeSecondName = (typeof secondFileName === 'string' && secondFileName.trim()) ? secondFileName.trim() : 'version2.txt';
+
   const start = performance.now();
   console.groupCollapsed('[DeckService] ⚖️ Calling /mtgtools/comparefiles');
-  console.log('[DeckService] File 1:', firstFileName, 'Length:', firstFileContent.length);
-  console.log('[DeckService] File 2:', secondFileName, 'Length:', secondFileContent.length);
+  console.log('[DeckService] File 1:', safeFirstName, 'Length:', safeFirstContent.length);
+  console.log('[DeckService] File 2:', safeSecondName, 'Length:', safeSecondContent.length);
   if (commander) console.log('[DeckService] Commander parameter:', commander);
 
   let lastError: any = null;
@@ -2161,21 +2183,23 @@ async function fetchRemoteBindersResult(): Promise<{ ok: boolean; binders: Binde
       return { ok: false, binders: [] };
     }
 
-    const normalizedBinders: Binder[] = data.map((b: any) => ({
-      ...b,
-      id: b.id || b.Id || b.binderId || b.BinderId || '',
-      name: b.name || b.Name || 'Untitled Binder',
-      description: b.description ?? b.Description,
-      coverCardUrl: b.coverCardUrl ?? b.CoverCardUrl,
-      createdAt: parseTimestamp(b.createdAt ?? b.CreatedAt),
-      updatedAt: parseTimestamp(b.updatedAt ?? b.UpdatedAt),
-      cards: (b.cards || b.Cards || []).map(normalizeBinderCard),
-    }));
+    const normalizedBinders: Binder[] = data
+      .filter((b: any) => b && typeof b === 'object')
+      .map((b: any) => ({
+        ...b,
+        id: b.id || b.Id || b.binderId || b.BinderId || '',
+        name: (typeof b.name === 'string' && b.name) ? b.name : ((typeof b.Name === 'string' && b.Name) ? b.Name : 'Untitled Binder'),
+        description: b.description ?? b.Description,
+        coverCardUrl: b.coverCardUrl ?? b.CoverCardUrl,
+        createdAt: parseTimestamp(b.createdAt ?? b.CreatedAt),
+        updatedAt: parseTimestamp(b.updatedAt ?? b.UpdatedAt),
+        cards: (Array.isArray(b.cards ?? b.Cards) ? (b.cards ?? b.Cards).filter((c: any) => c && typeof c === 'object').map(normalizeBinderCard) : []),
+      }));
 
     console.log(`[DeckService] ✅ Loaded ${normalizedBinders.length} binder(s) from server (${durationMs}ms):`, normalizedBinders.map((b: any) => ({
       id: b.id,
       name: b.name,
-      cardCount: b.cards?.reduce((sum: number, c: any) => sum + (c.quantity || 1), 0) || 0,
+      cardCount: Array.isArray(b.cards) ? b.cards.reduce((sum: number, c: any) => sum + (c?.quantity || 1), 0) : 0,
       vaultId: (b as any).vaultId ?? '(none/null)',
       userId: (b as any).userId ?? '(none/null)',
     })));
@@ -2420,9 +2444,10 @@ export class DeckService {
       const parsedB = JSON.parse(rawBinders);
       if (!Array.isArray(parsedB)) return [];
       return parsedB
+        .filter((b: any) => Boolean(b && typeof b === 'object'))
         .map((b: any) => ({
           ...b,
-          cards: (b.cards || []).map(normalizeBinderCard),
+          cards: (Array.isArray(b.cards) ? b.cards : []).filter(Boolean).map(normalizeBinderCard),
         }))
         .filter((b: Binder) => !(b.id === 'binder-main' && (!b.cards || b.cards.length === 0)));
     } catch {
@@ -2438,10 +2463,11 @@ export class DeckService {
       if (rawDecks && this.inMemoryDecks.length === 0) {
         const parsed = JSON.parse(rawDecks);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          console.log(`[DeckService] ⚡ Loaded ${parsed.length} cached deck(s) from localStorage.`);
-          this.inMemoryDecks = parsed.map(normalizeDeck);
+          const validParsed = parsed.filter((d: any) => Boolean(d && typeof d === 'object'));
+          console.log(`[DeckService] ⚡ Loaded ${validParsed.length} cached deck(s) from localStorage.`);
+          this.inMemoryDecks = validParsed.map(normalizeDeck).filter(Boolean);
           for (const d of this.inMemoryDecks) {
-            if (!this.lastSavedDecks.has(d.id)) {
+            if (d?.id && !this.lastSavedDecks.has(d.id)) {
               this.lastSavedDecks.set(d.id, JSON.parse(JSON.stringify(d)));
             }
           }
@@ -3294,13 +3320,13 @@ export class DeckService {
 
   static getLocalDecks(): Deck[] {
     return [...this.inMemoryDecks].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+      (a?.name || '').localeCompare(b?.name || '', undefined, { sensitivity: 'base', numeric: true })
     );
   }
 
   static getLocalBinders(): Binder[] {
     return [...this.inMemoryBinders].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+      (a?.name || '').localeCompare(b?.name || '', undefined, { sensitivity: 'base', numeric: true })
     );
   }
 

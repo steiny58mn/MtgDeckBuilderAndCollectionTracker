@@ -45,6 +45,9 @@ import {
   isCardLegalInCommander, 
   canBePrimaryCommander, 
   canCardsPartnerTogether,
+  canAssignCardAsPartner,
+  canSwapCardAsCommander,
+  getResolvedCardColorIdentity,
   getCardPartnerInfo,
   getPartnerScryfallQuery,
   getCardCategorySortOrder,
@@ -169,7 +172,9 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   );
   const commanderCards = useMemo(() => {
     if (!activeDeck) return [];
-    const tagged = (activeDeck.cards || []).filter((c) => (c.category || '').toLowerCase() === 'commander');
+    const tagged = (Array.isArray(activeDeck.cards) ? activeDeck.cards : []).filter(
+      (c) => c && (typeof c.category === 'string' ? c.category : '').toLowerCase() === 'commander'
+    );
     if (tagged.length > 0) return tagged;
     if (typeof activeDeck.commanderName === 'string' && activeDeck.commanderName.trim()) {
       const names = activeDeck.commanderName.split(' // ');
@@ -355,6 +360,12 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
 
   const handleSelectPrimaryCommander = (card: ScryfallCard) => {
     if (activeDeck && onUpdateDeck) {
+      const existingCmdrs = (activeDeck.cards || []).filter((c) => c.category === 'commander');
+      const swapCheck = canSwapCardAsCommander(card, existingCmdrs);
+      if (!swapCheck.canSwap) {
+        return;
+      }
+
       const otherCards = (activeDeck.cards || []).filter((c) => c.category !== 'commander');
       const newCmdrDeckCard: DeckCard = {
         id: `c-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -379,20 +390,32 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
         priceUsdFoil: card.prices?.usd_foil ? parseFloat(card.prices.usd_foil) : undefined,
       };
 
+      let finalCommanderCards: DeckCard[] = [newCmdrDeckCard];
+      if (swapCheck.swapMode === 'replace_partner_0' && existingCmdrs[1]) {
+        finalCommanderCards = [newCmdrDeckCard, existingCmdrs[1]];
+      } else if (swapCheck.swapMode === 'replace_partner_1' && existingCmdrs[0]) {
+        finalCommanderCards = [existingCmdrs[0], newCmdrDeckCard];
+      }
+
       const cmdrIdentity = sortWUBRG(
-        card.color_identity && card.color_identity.length > 0
-          ? card.color_identity
-          : (card.colors || [])
+        Array.from(new Set(finalCommanderCards.flatMap((c) => getResolvedCardColorIdentity(c))))
       );
+      const leadCmdr = finalCommanderCards[0] || newCmdrDeckCard;
 
       const updated: Deck = {
         ...activeDeck,
-        cards: [...otherCards, newCmdrDeckCard],
-        commanderName: card.name,
-        commanderArtUrl: getCardImageUrl(card, 'art_crop') || newCmdrDeckCard.imageUrl,
-        commanderId: card.id,
+        cards: [...otherCards, ...finalCommanderCards],
+        commanderName: finalCommanderCards.length > 1
+          ? finalCommanderCards.map((c) => c.name).join(' // ')
+          : leadCmdr.name,
+        commanderArtUrl: leadCmdr.id === newCmdrDeckCard.id
+          ? (getCardImageUrl(card, 'art_crop') || newCmdrDeckCard.imageUrl)
+          : (leadCmdr.imageUrl || activeDeck.commanderArtUrl),
+        commanderId: leadCmdr.scryfallId,
         commanderColorIdentity: cmdrIdentity,
-        coverCardUrl: getCardImageUrl(card, 'art_crop') || newCmdrDeckCard.imageUrl,
+        coverCardUrl: leadCmdr.id === newCmdrDeckCard.id
+          ? (getCardImageUrl(card, 'art_crop') || newCmdrDeckCard.imageUrl)
+          : (leadCmdr.imageUrl || activeDeck.coverCardUrl),
         updatedAt: Date.now(),
       };
 
@@ -407,6 +430,11 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
   const handleSelectPartner = (partnerCard: ScryfallCard) => {
     if (activeDeck && onUpdateDeck) {
       const existingCmdrs = (activeDeck.cards || []).filter((c) => c.category === 'commander');
+      const partnerCheck = canAssignCardAsPartner(partnerCard, existingCmdrs);
+      if (!partnerCheck.canAssign) {
+        return;
+      }
+
       const otherCards = (activeDeck.cards || []).filter((c) => c.category !== 'commander');
       const primaryCmdr = existingCmdrs[0];
 
@@ -435,19 +463,7 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
 
       const newCommanderCards = primaryCmdr ? [primaryCmdr, newPartnerDeckCard] : [newPartnerDeckCard];
       const combinedIdentity = sortWUBRG(
-        Array.from(
-          new Set(
-            newCommanderCards.flatMap((c) => {
-              if (c.color_identity && c.color_identity.length > 0) return c.color_identity;
-              if (c.colors && c.colors.length > 0) return c.colors;
-              if (c.mana_cost) {
-                const matches = c.mana_cost.match(/[WUBRG]/gi) || [];
-                return matches.map((m) => m.toUpperCase());
-              }
-              return [];
-            })
-          )
-        )
+        Array.from(new Set(newCommanderCards.flatMap((c) => getResolvedCardColorIdentity(c))))
       );
 
       const updated: Deck = {
@@ -2687,6 +2703,7 @@ const displayedCards = useMemo(() => {
                 hasCommander={hasCommander}
                 commanderName={commanderInfo?.commanderName || undefined}
                 primaryCommanderCard={commanderInfo?.commanderCards?.[0]}
+                commanderCards={commanderInfo?.commanderCards || []}
                 commanderCount={commanderInfo?.commanderCards?.length ?? 0}
                 commanderColorIdentity={commanderColorIdentity}
                 initialTargetCategory={initialTargetCategory}

@@ -28,12 +28,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmState, setConfirmState] = useState<{isOpen: boolean, title: string, message: string, onConfirm: () => void}>({isOpen: false, title: '', message: '', onConfirm: () => {}});
 
-  const filteredDecks = decks.filter(
-    (d) => !searchQuery.trim() || d.name.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredDecks = (Array.isArray(decks) ? decks : []).filter(
+    (d) => d && (!searchQuery.trim() || String(d.name || '').toLowerCase().includes(searchQuery.toLowerCase()))
   );
   
-  const filteredBinders = binders.filter(
-    (b) => !searchQuery.trim() || b.name.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredBinders = (Array.isArray(binders) ? binders : []).filter(
+    (b) => b && (!searchQuery.trim() || String(b.name || '').toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
   return (
@@ -77,7 +77,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredDecks.map((deck) => {
               const stats = calculateDeckStats(deck);
-              const coverArt = deck.commanderArtUrl || deck.coverCardUrl || (deck.cards[0]?.imageUrl);
+              const coverArt = deck.commanderArtUrl || deck.coverCardUrl || (deck.cards?.[0]?.imageUrl);
 
               return (
                 <div

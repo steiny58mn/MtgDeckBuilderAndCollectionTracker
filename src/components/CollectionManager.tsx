@@ -257,6 +257,9 @@ function readPersistedBinderFilters(binderId?: string | null): PersistedBinderFi
     const raw = localStorage.getItem(`collection_filters_${binderId || 'all'}`);
     if (!raw) return { ...DEFAULT_BINDER_FILTERS, excludedSets: [], excludedTypes: [] };
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_BINDER_FILTERS, excludedSets: [], excludedTypes: [] };
+    }
     return {
       searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
       selectedRarity: VALID_RARITY_FILTERS.includes(parsed.selectedRarity) ? parsed.selectedRarity : 'all',
@@ -3415,7 +3418,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                     ) : null}
                                     {(() => {
                                       const resolved = getResolvedCollectionCardTypeLine(card);
-                                      const frontRaw = resolved
+                                      const frontRaw = typeof resolved === 'string' && resolved
                                         ? resolved.split(/\s*\/\/\s*/)[0].split(/\s*[—–]\s*/)[0].trim()
                                         : '';
                                       const frontT = !frontRaw ? getCardFrontTypeLine(card) : '';

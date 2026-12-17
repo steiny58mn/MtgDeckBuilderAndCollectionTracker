@@ -15,6 +15,8 @@ import { getTcgplayerMarketPrice, formatTcgplayerPrice } from '../utils/priceUti
 import {
   canBePrimaryCommander,
   canCardsPartnerTogether,
+  canAssignCardAsPartner,
+  canSwapCardAsCommander,
   isCardLegalInCommander,
   cardCanBeFoil,
   cardCanBeNonfoil,
@@ -35,6 +37,7 @@ export interface SearchCardTileProps {
   hasCommander: boolean;
   commanderName?: string;
   primaryCommanderCard?: DeckCard;
+  commanderCards?: DeckCard[];
   commanderCount: number;
   commanderColorIdentity: string[];
   initialTargetCategory?: DeckCategory;
@@ -72,6 +75,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
   hasCommander,
   commanderName,
   primaryCommanderCard,
+  commanderCards,
   commanderCount,
   commanderColorIdentity,
   initialTargetCategory,
@@ -343,15 +347,25 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
           {isDeckContext ? (
             hasActiveDeck && onQuickAddToDeck ? (
               (() => {
+                const effectiveCommanderCards = Array.isArray(commanderCards)
+                  ? commanderCards
+                  : primaryCommanderCard
+                    ? [primaryCommanderCard]
+                    : [];
+
+                const swapEligibility =
+                  isCommanderDeck && !isAtLimit
+                    ? canSwapCardAsCommander(card, effectiveCommanderCards)
+                    : { canSwap: false, swapMode: 'none' as const };
+
                 const isCandidatePrimaryCommander =
-                  isCommanderDeck && !hasCommander && canBePrimaryCommander(card) && !isAtLimit;
+                  isCommanderDeck && !hasCommander && swapEligibility.canSwap;
 
                 const isCandidatePartner =
                   isCommanderDeck &&
                   hasCommander &&
                   commanderCount === 1 &&
-                  Boolean(primaryCommanderCard) &&
-                  canCardsPartnerTogether(primaryCommanderCard!, card).canPartner &&
+                  canAssignCardAsPartner(card, effectiveCommanderCards).canAssign &&
                   !isAtLimit;
 
                 if (isCandidatePrimaryCommander) {
@@ -399,7 +413,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
                 }
 
                 const canAlsoAssignAsCommander =
-                  isCommanderDeck && !hasCommander && canBePrimaryCommander(card) && !isAtLimit;
+                  isCommanderDeck && hasCommander && swapEligibility.canSwap;
 
                 const canFoil = cardCanBeFoil(card);
                 const canNonfoil = cardCanBeNonfoil(card);

@@ -194,7 +194,8 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
   const contentWidth = pageWidth - margin * 2;
   const isDeckChecklist = Boolean(deckName);
 
-  const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
+  const safePdfItems = Array.isArray(items) ? items.filter(Boolean) : [];
+  const totalQuantity = safePdfItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
   const now = new Date();
   const dateFormatted = now.toLocaleDateString(undefined, {
     month: 'short',
@@ -225,7 +226,7 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
 
       const metaParts: string[] = [
         `Generated: ${dateFormatted}`,
-        `Total: ${items.length} cards (${totalQuantity} copies)`,
+        `Total: ${safePdfItems.length} cards (${totalQuantity} copies)`,
         `${columns} Column${columns > 1 ? 's' : ''} (A-Z Left to Right)`,
       ];
       if (binderName) metaParts.push(`Binder: ${binderName}`);
@@ -273,7 +274,7 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
   const rowHeight = cols === 1 ? 18 : cols === 2 ? 20 : cols === 3 ? 21 : 22;
   const rowGap = 2.0;
 
-  const totalRows = Math.ceil(items.length / cols);
+  const totalRows = Math.ceil(safePdfItems.length / cols);
 
   for (let r = 0; r < totalRows; r++) {
     // Check if new page is needed
@@ -285,8 +286,8 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
 
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
-      if (idx >= items.length) break;
-      const item = items[idx];
+      if (idx >= safePdfItems.length) break;
+      const item = safePdfItems[idx];
       const itemX = margin + c * (colWidth + colGap);
       const itemY = curY;
 
@@ -539,8 +540,9 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     : 'MTG Physical Card Verification & Gathering Checklist';
   const safeDeckFormat = typeof deckFormat === 'string' ? deckFormat : '';
 
+  const safeItems = Array.isArray(items) ? items.filter(Boolean) : [];
   const isDeckChecklist = Boolean(deckName);
-  const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
+  const totalQuantity = safeItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
   const now = new Date();
   const dateFormatted = now.toLocaleDateString(undefined, {
     month: 'short',
@@ -551,7 +553,7 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
   });
 
   // Generate Table Rows (for 1-column table view)
-  const rowsHtml = items.map((item, index) => {
+  const rowsHtml = safeItems.map((item, index) => {
     const isChecked = Boolean(item.isChecked);
     const boxContent = isChecked ? '&#10003;' : '';
     const boxClass = isChecked ? 'check-box checked' : 'check-box';
@@ -564,9 +566,10 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     const totalInDecks = item.totalInDecks !== undefined ? item.totalInDecks : 0;
 
     let decksSummaryHtml = '';
-    if (Array.isArray(item.decksList) && item.decksList.length > 0) {
-      decksSummaryHtml = item.decksList.map((d) => {
-        return `<span class="deck-chip"><b>${d.quantity}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
+    const validDecksList = Array.isArray(item.decksList) ? item.decksList.filter(Boolean) : [];
+    if (validDecksList.length > 0) {
+      decksSummaryHtml = validDecksList.map((d) => {
+        return `<span class="deck-chip"><b>${d.quantity ?? 1}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
       }).join(', ');
     } else if (typeof item.deckUsageText === 'string' && item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
       decksSummaryHtml = `<span class="deck-text">${escapeHtml(item.deckUsageText)}</span>`;
@@ -596,7 +599,7 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
   }).join('');
 
   // Generate Card Entries (for multi-column grid: 1, 2, 3, or 4 columns, flowing left to right)
-  const cardsHtml = items.map((item, index) => {
+  const cardsHtml = safeItems.map((item, index) => {
     const isChecked = Boolean(item.isChecked);
     const boxContent = isChecked ? '&#10003;' : '';
     const boxClass = isChecked ? 'check-box checked' : 'check-box';
@@ -609,9 +612,10 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     const totalInDecks = item.totalInDecks !== undefined ? item.totalInDecks : 0;
 
     let decksSummaryHtml = '';
-    if (Array.isArray(item.decksList) && item.decksList.length > 0) {
-      decksSummaryHtml = item.decksList.map((d) => {
-        return `<span class="deck-chip"><b>${d.quantity}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
+    const validDecksList = Array.isArray(item.decksList) ? item.decksList.filter(Boolean) : [];
+    if (validDecksList.length > 0) {
+      decksSummaryHtml = validDecksList.map((d) => {
+        return `<span class="deck-chip"><b>${d.quantity ?? 1}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
       }).join(', ');
     } else if (typeof item.deckUsageText === 'string' && item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
       decksSummaryHtml = `<span class="deck-text">${escapeHtml(item.deckUsageText)}</span>`;

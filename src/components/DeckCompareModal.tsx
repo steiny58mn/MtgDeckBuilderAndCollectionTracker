@@ -43,7 +43,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   isOpen,
   onClose,
   deck,
-  historyList,
+  historyList = [],
   initialBaseId,
   initialTargetId = 'current',
   onHistoryUpdated,
@@ -51,15 +51,16 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   onAddCard,
   onRemoveCard,
 }) => {
-  const [resolvedHistory, setResolvedHistory] = useState<DeckHistoryItem[]>(historyList);
+  const safePropHistory = Array.isArray(historyList) ? historyList.filter(Boolean) : [];
+  const [resolvedHistory, setResolvedHistory] = useState<DeckHistoryItem[]>(safePropHistory);
 
   // Sync resolvedHistory when prop changes
   useEffect(() => {
-    setResolvedHistory(historyList);
+    setResolvedHistory(Array.isArray(historyList) ? historyList.filter(Boolean) : []);
   }, [historyList]);
 
   // If initialBaseId is provided, use it; otherwise default to the first (most recent) historical snapshot if available, or 'current'
-  const defaultBaseId = initialBaseId || (resolvedHistory.length > 0 ? (resolvedHistory[0].id || resolvedHistory[0].historyId) : 'current');
+  const defaultBaseId = initialBaseId || (resolvedHistory.length > 0 ? (resolvedHistory[0]?.id || resolvedHistory[0]?.historyId || 'current') : 'current');
   const [baseId, setBaseId] = useState<string>(defaultBaseId);
   const [targetId, setTargetId] = useState<string>(initialTargetId);
 
@@ -173,7 +174,9 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   };
 
   // Total cards accounting for individual card quantities (e.g. basic lands or playsets)
-  const currentTotalCards = (deck.cards || []).filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((sum, c) => sum + (c.quantity || 1), 0);
+  const currentTotalCards = (Array.isArray(deck?.cards) ? deck.cards : [])
+    .filter((c) => c && (typeof c.category === 'string' ? c.category : 'main').toLowerCase() !== 'maybeboard')
+    .reduce((sum, c) => sum + (c.quantity || 1), 0);
 
   const hasLoadedSnapshotCards = (item?: DeckHistoryItem | null): boolean => {
     if (!item || !Array.isArray(item.cards)) return false;
@@ -187,6 +190,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
     const map = new Map<string, string>();
     for (let i = 0; i < resolvedHistory.length; i++) {
       const item = resolvedHistory[i];
+      if (!item) continue;
       const key = item.id || item.historyId || `idx-${i}`;
       if (i === resolvedHistory.length - 1) {
         map.set(key, 'Initial');
@@ -226,7 +230,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
         })
       : `Iteration #${resolvedHistory.length - idx}`;
     const cardsSum = Array.isArray(item.cards) && item.cards.length > 0
-      ? item.cards.filter((c) => (c.category || 'main').toLowerCase() !== 'maybeboard').reduce((sum, c) => sum + (c.quantity || 1), 0)
+      ? item.cards.filter((c) => c && (typeof c.category === 'string' ? c.category : 'main').toLowerCase() !== 'maybeboard').reduce((sum, c) => sum + (c.quantity || 1), 0)
       : undefined;
     const count = cardsSum ?? item.cardCount ?? item.totalCards ?? 0;
     const baseLabel = `${dateStr} (${count} cards)`;
@@ -240,7 +244,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
     if (id === 'current') {
       return `Current Version (Live Draft - ${currentTotalCards} cards)`;
     }
-    const idx = sourceHistory.findIndex((h) => (h.id === id || h.historyId === id));
+    const idx = sourceHistory.findIndex((h) => h && (h.id === id || h.historyId === id));
     if (idx !== -1) {
       return formatIterationLabel(sourceHistory[idx], idx, false);
     }
@@ -253,11 +257,11 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
     sourceHistory: DeckHistoryItem[] = resolvedHistory
   ): Promise<DeckCard[]> => {
     if (id === 'current') {
-      return deck.cards || [];
+      return (Array.isArray(deck?.cards) ? deck.cards : []).filter(Boolean);
     }
-    const item = sourceHistory.find((h) => (h.id === id || h.historyId === id));
+    const item = sourceHistory.find((h) => h && (h.id === id || h.historyId === id));
     if (item && item.cards && item.cards.length > 0) {
-      return item.cards;
+      return item.cards.filter(Boolean);
     }
     // Asynchronously fetch snapshot from API
     const snapshot = await DeckService.getDeckHistorySnapshot(deck.id, id);
@@ -326,12 +330,13 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
 
     let cancelled = false;
     const init = async () => {
-      let activeHistory = historyList;
+      const incomingHistory = Array.isArray(historyList) ? historyList.filter(Boolean) : [];
+      let activeHistory = incomingHistory;
       if (deck?.id) {
         try {
           const { history: cleanedHistory } = await DeckService.cleanupDuplicateDeckHistory(
             deck.id,
-            historyList.length > 0 ? historyList : undefined
+            incomingHistory.length > 0 ? incomingHistory : undefined
           );
           if (cancelled) return;
           activeHistory = cleanedHistory;
@@ -758,7 +763,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                     <span className="text-[11px] font-medium text-slate-400">
                       BBCode differences:
                     </span>
-                    {(summaryResult.diffText || summaryResult.rawApiOutput).includes('[deck') && (
+                    {String(summaryResult.diffText || summaryResult.rawApiOutput || '').includes('[deck') && (
                       <span className="text-[10px] px-2 py-0.5 rounded bg-violet-950/80 text-violet-300 border border-violet-500/30 font-mono">
                         BBCode [deck] Format
                       </span>
@@ -766,7 +771,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                   </div>
                   <textarea
                     readOnly
-                    value={summaryResult.diffText || summaryResult.rawApiOutput}
+                    value={summaryResult.diffText || summaryResult.rawApiOutput || ''}
                     className="w-full h-80 bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-200 leading-relaxed resize-none focus:outline-hidden focus:border-violet-500/50 selection:bg-violet-600/30"
                   />
                 </div>
@@ -788,7 +793,7 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
                       <span className="text-slate-500 hidden sm:inline">• Add & Delete buttons only modify your live current deck</span>
                     </div>
                     <span className="font-mono text-[11px] text-slate-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800/80">
-                      {deck.cards?.reduce((s, c) => s + c.quantity, 0) || 0} cards in live deck
+                      {(Array.isArray(deck?.cards) ? deck.cards : []).reduce((s, c) => s + (c?.quantity || 1), 0)} cards in live deck
                     </span>
                   </div>
 

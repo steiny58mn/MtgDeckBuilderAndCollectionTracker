@@ -1275,7 +1275,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
                   className="bg-transparent text-slate-200 font-semibold hover:text-white border-none focus:outline-none focus:ring-0 p-0 text-xs cursor-pointer truncate max-w-[95px] sm:max-w-[170px]"
                   title="Target Binder"
                 >
-                  {binders.map((b) => (
+                  {(Array.isArray(binders) ? binders.filter(Boolean) : []).map((b) => (
                     <option key={b.id} value={b.id} className="bg-slate-900 text-white">
                       {b.name} ({b.cards?.length || 0})
                     </option>

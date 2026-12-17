@@ -560,10 +560,11 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
   // Filter cards by current binder selection
   const binderCards = useMemo(() => {
+    const safeCards = (Array.isArray(cards) ? cards : []).filter(Boolean);
     if (!selectedBinderId || selectedBinderId === 'all') {
-      return cards;
+      return safeCards;
     }
-    return cards.filter((c) => (c.binderId || 'binder-main') === selectedBinderId);
+    return safeCards.filter((c) => (c.binderId || 'binder-main') === selectedBinderId);
   }, [cards, selectedBinderId]);
 
 
@@ -577,13 +578,14 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
   const displayedCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = binderCards.filter((c) => {
+      if (!c) return false;
       const cardNames = getCardNames(c);
       // 1. Search Query
       if (q) {
         const searchableNames = `${cardNames.actualName} ${cardNames.oracleName} ${cardNames.unofficialName || ''} ${c.name || ''}`.toLowerCase();
         const nameMatch = searchableNames.includes(q);
-        const setMatch = (c.set || '').toLowerCase().includes(q) || (c.setName || '').toLowerCase().includes(q);
-        const typeMatch = (c.type_line || c.typeLine || '').toLowerCase().includes(q);
+        const setMatch = String(c.set || '').toLowerCase().includes(q) || String(c.setName || '').toLowerCase().includes(q);
+        const typeMatch = String(c.type_line || c.typeLine || '').toLowerCase().includes(q);
         if (!nameMatch && !setMatch && !typeMatch) return false;
       }
 
@@ -604,20 +606,20 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
     // Sort in checklist mode: Supports Color (WUBRG • Multi • Artifacts • Lands), Alphabetical, Price, Set
     return [...filtered].sort((a, b) => {
-      const nameA = getCardNames(a).actualName || a.name || '';
-      const nameB = getCardNames(b).actualName || b.name || '';
+      const nameA = String(getCardNames(a).actualName || a.name || '');
+      const nameB = String(getCardNames(b).actualName || b.name || '');
       if (sortBy === 'color') {
         return compareCardsByColor(a, b);
       }
       if (sortBy === 'name') {
         const diff = nameA.localeCompare(nameB);
         if (diff !== 0) return diff;
-        return (a.collectorNumber || '').localeCompare(b.collectorNumber || '', undefined, { numeric: true });
+        return String(a.collectorNumber || '').localeCompare(String(b.collectorNumber || ''), undefined, { numeric: true });
       }
       if (sortBy === 'name-desc') {
         const diff = nameB.localeCompare(nameA);
         if (diff !== 0) return diff;
-        return (a.collectorNumber || '').localeCompare(b.collectorNumber || '', undefined, { numeric: true });
+        return String(a.collectorNumber || '').localeCompare(String(b.collectorNumber || ''), undefined, { numeric: true });
       }
       if (sortBy === 'price-desc') {
         const priceA = Number(a.currentPriceUsd || a.medianPriceUsd || 0);
@@ -808,7 +810,7 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
 
   const currentBinderName = selectedBinderId === 'all'
     ? 'All Binders'
-    : (binders.find((b) => b.id === selectedBinderId)?.name || 'Selected Binder');
+    : ((Array.isArray(binders) ? binders : []).find((b) => b && b.id === selectedBinderId)?.name || 'Selected Binder');
 
   return (
     <div className={`flex flex-col bg-slate-950 text-slate-100 ${isModal ? 'h-full max-h-[90vh]' : 'rounded-2xl border border-slate-800 shadow-2xl p-4 sm:p-6 my-4'}`}>

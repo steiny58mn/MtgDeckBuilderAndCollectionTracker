@@ -58,9 +58,9 @@ export const SampleHandSimulator: React.FC<SampleHandSimulatorProps> = ({
   // Flatten mainboard cards according to their quantity
   const buildFlatMainboard = (): DeckCard[] => {
     const list: DeckCard[] = [];
-    deck.cards.forEach((c) => {
-      if (c.category === 'main') {
-        for (let i = 0; i < c.quantity; i++) {
+    (Array.isArray(deck?.cards) ? deck.cards : []).forEach((c) => {
+      if (c && c.category === 'main') {
+        for (let i = 0; i < (c.quantity || 1); i++) {
           list.push({ ...c, id: `${c.id}-inst-${i}` });
         }
       }
