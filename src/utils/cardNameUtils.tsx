@@ -851,7 +851,19 @@ export function getCardNames(card: any): CardNames {
 
   // 2. Single-title printings WITHOUT a subtitle bar (Scryfall `printed_name`, e.g. "E. Honda, Sumo Champion"):
   //    List and sort under the printed single title, with "as <Oracle Name>" as subtitle.
-  if (explicitPrinted && explicitPrinted.toLowerCase() !== rawLower) {
+  //    EXCEPTION: Digital-only reskins (e.g. Through the Omenpaths `om1`/`omb` like "Ademi of the Silkchutes"
+  //    for "Spectacular Spider-Man") must display their real paper Oracle name instead of the digital reskin name.
+  const isDigitalReskinPrinting = Boolean(
+    card.digital === true ||
+    card.digital === 'true' ||
+    setCode === 'om1' ||
+    setCode === 'omb' ||
+    /^y[a-z0-9]{2,3}$/i.test(setCode) ||
+    (Array.isArray(card.games) && card.games.length > 0 && !card.games.includes('paper')) ||
+    /\bthrough the omenpaths\b/i.test(safeStr(card.set_name) || safeStr(card.setName))
+  );
+
+  if (explicitPrinted && explicitPrinted.toLowerCase() !== rawLower && !isDigitalReskinPrinting) {
     const printedLower = explicitPrinted.toLowerCase();
     const printedFrontLower = printedLower.split(/\s*\/\/\s*/)[0].trim();
     if (FLAVOR_NAME_TO_ORACLE[printedLower] || FLAVOR_NAME_TO_ORACLE[printedFrontLower]) {

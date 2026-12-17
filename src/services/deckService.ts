@@ -5,7 +5,19 @@
  */
 
 import { Deck, CollectionCard, DeckCard, Binder, DeckHistoryItem, DeckComparisonSummaryResult, MTGFormat } from '../types/mtg';
-import { fetchBatchCardPrices, fetchBatchCardsCollection, getKnownMedianPrice, getCardById, getCardFromLocalCache, getCachedFullTypeLine, cardByIdCache } from './api';
+import {
+  fetchBatchCardPrices,
+  fetchBatchCardsCollection,
+  getKnownMedianPrice,
+  getCardById,
+  getCardFromLocalCache,
+  getCachedFullTypeLine,
+  cardByIdCache,
+  resolvePaperPrintingForDigitalCard,
+  isConfirmedDigitalOnlyCard,
+  getCachedPaperPrintingForDigitalCard,
+} from './api';
+import { isDigitalOnlyCard } from '../utils/cardUtils';
 import { AuthService } from './authService';
 import { GamechangerService } from './gamechangerService';
 import {
@@ -148,17 +160,25 @@ export function normalizeCard(card: any): DeckCard {
   const rawId = card.scryfallId || card.ScryfallId || card.id;
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const validUuid = (rawId && uuidRegex.test(rawId)) ? rawId.toLowerCase() : undefined;
-  const cachedById = validUuid ? cardByIdCache.get(validUuid) : null;
+  const cachedByIdRaw = validUuid ? cardByIdCache.get(validUuid) : null;
+  const cachedById = cachedByIdRaw && !isDigitalOnlyCard(cachedByIdRaw) ? cachedByIdRaw : null;
   const cachedByName = getCardFromLocalCache(card.name);
-  const cached = cachedById || cachedByName;
-  const isBasic = isBasicLandName(card.name);
+
+  // If this card is from a digital-only set (e.g. om1 Through the Omenpaths) and we already have
+  // a verified physical paper printing cached in memory, prefer the paper printing immediately.
+  const cardIsDigital = isDigitalOnlyCard(card) || Boolean(cachedByIdRaw && isDigitalOnlyCard(cachedByIdRaw));
+  const cachedPaperUpgrade = cardIsDigital ? getCachedPaperPrintingForDigitalCard(card) : null;
+
+  const cached = cachedPaperUpgrade || cachedById || cachedByName;
+  const effectiveName = cachedPaperUpgrade?.name || (typeof card.name === 'string' ? card.name : (typeof card.Name === 'string' ? card.Name : String(card.name ?? card.Name ?? '')));
+  const isBasic = isBasicLandName(effectiveName);
   const rawTypeCandidate = card.type_line || card.typeLine || card.TypeLine || '';
   const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
-  const isConspiracy = isConspiracyCardName(card.name);
-  const knownType = getKnownCardType(card.name);
+  const isConspiracy = isConspiracyCardName(effectiveName);
+  const knownType = getKnownCardType(effectiveName);
 
-  const cachedFullType = getCachedFullTypeLine(card.name, validUuid);
-  const isRawBare = isBareStrippedCardType(rawType, card.name);
+  const cachedFullType = getCachedFullTypeLine(effectiveName, cachedPaperUpgrade?.id || validUuid);
+  const isRawBare = isBareStrippedCardType(rawType, effectiveName);
   const rawTypeMissingLegendary = Boolean(
     (typeof knownType === 'string' && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
     (typeof cachedFullType === 'string' && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
@@ -176,33 +196,41 @@ export function normalizeCard(card: any): DeckCard {
     typeLine = 'Conspiracy';
   }
   const manaCost = card.mana_cost || card.manaCost || card.ManaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
-  const setName = card.set_name || card.setName || card.SetName || (cachedById ? cachedById.set_name : '') || '';
-  const collectorNumber = card.collector_number || card.collectorNumber || card.CollectorNumber || (cachedById ? cachedById.collector_number : '') || '';
+  const setName = cachedPaperUpgrade
+    ? (cachedPaperUpgrade.set_name || '')
+    : (card.set_name || card.setName || card.SetName || (cachedById ? cachedById.set_name : '') || '');
+  const collectorNumber = cachedPaperUpgrade
+    ? (cachedPaperUpgrade.collector_number || '')
+    : (card.collector_number || card.collectorNumber || card.CollectorNumber || (cachedById ? cachedById.collector_number : '') || '');
   const oracleText = card.oracle_text ?? card.OracleText ?? card.oracleText ?? cached?.oracle_text ?? cached?.card_faces?.[0]?.oracle_text;
   const rawColorIdentity = card.color_identity || card.colorIdentity || card.ColorIdentity || cached?.color_identity || [];
   const rawColors = card.colors || card.Colors || cached?.colors || cached?.card_faces?.[0]?.colors || [];
-  const colors = getCardEffectiveColors(card.name ? { ...card, layout: card.layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
+  const colors = getCardEffectiveColors(effectiveName ? { ...card, name: effectiveName, layout: card.layout || cached?.layout, type_line: typeLine, mana_cost: manaCost, oracle_text: oracleText, colors: rawColors, color_identity: rawColorIdentity } : card);
   const colorIdentity = (Array.isArray(rawColorIdentity) && rawColorIdentity.length > 0) ? rawColorIdentity : (cached?.color_identity?.length ? cached.color_identity : colors);
   const quantity = typeof card.quantity === 'number' ? card.quantity : (typeof card.Quantity === 'number' ? card.Quantity : 1);
   const category = (typeof card.category === 'string' ? card.category : (typeof card.Category === 'string' ? card.Category : 'main')).toLowerCase();
-  const imageUrl = card.imageUrl || card.ImageUrl || cached?.image_uris?.normal || cached?.card_faces?.[0]?.image_uris?.normal;
+  const imageUrl = cachedPaperUpgrade
+    ? (cachedPaperUpgrade.image_uris?.normal || cachedPaperUpgrade.card_faces?.[0]?.image_uris?.normal || card.imageUrl || card.ImageUrl)
+    : (card.imageUrl || card.ImageUrl || cached?.image_uris?.normal || cached?.card_faces?.[0]?.image_uris?.normal);
 
   const verifiedGc = GamechangerService.getVerifiedStatus(card) ?? GamechangerService.getVerifiedStatus(cached);
   const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(card) || isCardGamechanger(cached));
   const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(card) ?? getCardGamechangerCategory(cached) ?? null;
 
-  const rawSetCandidate = card.set || card.Set || (cachedById ? cachedById.set : '') || '';
+  const rawSetCandidate = cachedPaperUpgrade
+    ? (cachedPaperUpgrade.set || '')
+    : (card.set || card.Set || (cachedById ? cachedById.set : '') || '');
   const safeSet = (typeof rawSetCandidate === 'string' ? rawSetCandidate : String(rawSetCandidate || '')).toLowerCase();
 
   return {
     ...card,
     id: card.id || card.Id || card.cardId || card.CardId || `c-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
-    scryfallId: card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '',
-    name: typeof card.name === 'string' ? card.name : (typeof card.Name === 'string' ? card.Name : String(card.name ?? card.Name ?? '')),
-    printed_name: card.printed_name || card.printedName || card.PrintedName || undefined,
-    printedName: card.printedName || card.printed_name || card.PrintedName || undefined,
-    flavor_name: card.flavor_name || card.flavorName || card.FlavorName || undefined,
-    flavorName: card.flavorName || card.flavor_name || card.FlavorName || undefined,
+    scryfallId: cachedPaperUpgrade?.id || card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '',
+    name: effectiveName,
+    printed_name: cachedPaperUpgrade ? (cachedPaperUpgrade.printed_name || undefined) : (card.printed_name || card.printedName || card.PrintedName || undefined),
+    printedName: cachedPaperUpgrade ? (cachedPaperUpgrade.printed_name || undefined) : (card.printedName || card.printed_name || card.PrintedName || undefined),
+    flavor_name: cachedPaperUpgrade ? (cachedPaperUpgrade.flavor_name || undefined) : (card.flavor_name || card.flavorName || card.FlavorName || undefined),
+    flavorName: cachedPaperUpgrade ? (cachedPaperUpgrade.flavor_name || undefined) : (card.flavorName || card.flavor_name || card.FlavorName || undefined),
     set: safeSet,
     set_name: setName,
     setName,
@@ -221,12 +249,14 @@ export function normalizeCard(card: any): DeckCard {
     colors,
     color_identity: colorIdentity,
     colorIdentity,
-    rarity: card.rarity || card.Rarity || cached?.rarity || 'common',
+    rarity: cachedPaperUpgrade?.rarity || card.rarity || card.Rarity || cached?.rarity || 'common',
     imageUrl,
-    backImageUrl: card.backImageUrl || card.BackImageUrl,
-    priceUsd: card.priceUsd ?? card.PriceUsd,
-    priceUsdFoil: card.priceUsdFoil ?? card.PriceUsdFoil,
-    legalities: card.legalities || card.Legalities || card.legalities_json || cached?.legalities || {},
+    backImageUrl: cachedPaperUpgrade
+      ? (cachedPaperUpgrade.card_faces?.[1]?.image_uris?.normal || undefined)
+      : (card.backImageUrl || card.BackImageUrl),
+    priceUsd: cachedPaperUpgrade?.prices?.usd ? parseFloat(cachedPaperUpgrade.prices.usd) : (card.priceUsd ?? card.PriceUsd),
+    priceUsdFoil: cachedPaperUpgrade?.prices?.usd_foil ? parseFloat(cachedPaperUpgrade.prices.usd_foil) : (card.priceUsdFoil ?? card.PriceUsdFoil),
+    legalities: cachedPaperUpgrade?.legalities || card.legalities || card.Legalities || card.legalities_json || cached?.legalities || {},
     isGamechanger: isGc,
     game_changer: isGc,
     is_game_changer: isGc,
@@ -234,6 +264,7 @@ export function normalizeCard(card: any): DeckCard {
     IsGameChanger: isGc,
     game_changer_category: gcCategory,
     gameChangerCategory: gcCategory,
+    ...(cachedPaperUpgrade ? { digital: false, games: cachedPaperUpgrade.games } : {}),
   };
 }
 
@@ -453,13 +484,16 @@ export function normalizeBinderCard(card: any): CollectionCard {
   };
 }
 
-export async function enrichDeckCards(deck: Deck): Promise<Deck> {
+export async function enrichDeckCards(deck: Deck, options?: { persist?: boolean }): Promise<Deck> {
   if (!deck || !Array.isArray(deck.cards) || deck.cards.length === 0) return deck;
 
   const isInvalidType = isInvalidCardType;
 
-  const needsEnrichment = deck.cards.some((c) => {
+  const needsMetadataOrDigitalUpgrade = (c: DeckCard): boolean => {
     if (!c || typeof c !== 'object') return false;
+    if (isDigitalOnlyCard(c) && !isConfirmedDigitalOnlyCard(c)) return true;
+    const rawSet = typeof c.set === 'string' ? c.set.trim() : '';
+    if (!rawSet && (Boolean(c.printed_name || c.printedName) || Boolean(c.scryfallId) || !isBasicLandName(c.name))) return true;
     const rawTypeCandidate = c.type_line || c.typeLine || '';
     const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
     const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType);
@@ -469,7 +503,9 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
     const isConspiracy = isConspiracyCardName(c.name);
     if (isConspiracy && rawType.toLowerCase() !== 'conspiracy') return true;
     return !hasType || (!hasColorOrMana && !isLand);
-  });
+  };
+
+  const needsEnrichment = deck.cards.some(needsMetadataOrDigitalUpgrade);
 
   if (!needsEnrichment) {
     return deck;
@@ -479,18 +515,108 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
     const validCards = deck.cards.filter((c) => Boolean(c && c.name));
     if (validCards.length === 0) return deck;
 
-    const cardsToFetch = validCards.map((c) => ({
-      name: getCanonicalCardName(c.name) || c.name,
-      set: c.set,
-      id: c.scryfallId,
-      scryfallId: c.scryfallId,
-      collectorNumber: c.collector_number || c.collectorNumber,
-    }));
-    const scryfallMap = await fetchBatchCardsCollection(cardsToFetch);
+    // 1. Proactively resolve paper printings for any digital-only cards (e.g. om1 "Ademi of the Silkchutes" -> spm "Spectacular Spider-Man")
+    const paperReplacementByCardId = new Map<string, any>();
+    const digitalCandidates = validCards.filter(
+      (c) => (isDigitalOnlyCard(c) && !isConfirmedDigitalOnlyCard(c)) || (!String(c.set || '').trim() && Boolean(c.printed_name || c.printedName))
+    );
+    if (digitalCandidates.length > 0) {
+      await Promise.all(
+        digitalCandidates.map(async (c) => {
+          try {
+            const paper = await resolvePaperPrintingForDigitalCard(c);
+            if (paper && !isDigitalOnlyCard(paper)) {
+              paperReplacementByCardId.set(c.id, paper);
+            }
+          } catch {}
+        })
+      );
+    }
+
+    // 2. Fetch batch metadata for cards still needing type/color/mana/set hydration
+    const remainingToFetch = validCards.filter((c) => !paperReplacementByCardId.has(c.id) && needsMetadataOrDigitalUpgrade(c));
+    const scryfallMap = remainingToFetch.length > 0
+      ? await fetchBatchCardsCollection(
+          remainingToFetch.map((c) => ({
+            name: getCanonicalCardName(c.name) || c.name,
+            set: c.set,
+            id: c.scryfallId,
+            scryfallId: c.scryfallId,
+            collectorNumber: c.collector_number || c.collectorNumber,
+          }))
+        )
+      : new Map<string, any>();
 
     let changed = false;
+    const upgradedCardIds = new Set<string>();
     const updatedCards = deck.cards.map((c) => {
       if (!c) return c;
+
+      // Apply direct paper printing replacement for digital-only cards (when a paper printing exists)
+      const paperUpgrade = paperReplacementByCardId.get(c.id);
+      if (paperUpgrade && !isDigitalOnlyCard(paperUpgrade)) {
+        upgradedCardIds.add(c.id);
+        const isConspiracy = isConspiracyCardName(paperUpgrade.name || c.name);
+        const knownType = getKnownCardType(paperUpgrade.name || c.name);
+        let typeLine = (!isInvalidType(paperUpgrade.type_line) ? paperUpgrade.type_line : '') ||
+          (!isInvalidType(paperUpgrade.card_faces?.[0]?.type_line) ? paperUpgrade.card_faces[0].type_line : '') ||
+          (!isInvalidType(c.type_line) ? c.type_line : '') ||
+          (!isInvalidType(c.typeLine) ? c.typeLine : '') ||
+          knownType || '';
+        if (isConspiracy) typeLine = 'Conspiracy';
+        const manaCost = paperUpgrade.mana_cost || paperUpgrade.card_faces?.[0]?.mana_cost || c.mana_cost || c.manaCost || '';
+        const img = paperUpgrade.image_uris?.normal || paperUpgrade.card_faces?.[0]?.image_uris?.normal || c.imageUrl;
+        const backImg = paperUpgrade.card_faces?.[1]?.image_uris?.normal;
+        const colors = getCardEffectiveColors(paperUpgrade);
+        const colorIdentity = (Array.isArray(paperUpgrade.color_identity) && paperUpgrade.color_identity.length > 0)
+          ? paperUpgrade.color_identity
+          : (c.color_identity || []);
+        const verifiedGc = GamechangerService.getVerifiedStatus(paperUpgrade) ?? GamechangerService.getVerifiedStatus(c);
+        const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(paperUpgrade) || isCardGamechanger(c));
+        const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(paperUpgrade) ?? getCardGamechangerCategory(c) ?? null;
+        const usdNum = paperUpgrade.prices?.usd ? parseFloat(paperUpgrade.prices.usd) : undefined;
+        const usdFoilNum = paperUpgrade.prices?.usd_foil ? parseFloat(paperUpgrade.prices.usd_foil) : undefined;
+
+        changed = true;
+        return {
+          ...c,
+          scryfallId: paperUpgrade.id || c.scryfallId,
+          name: paperUpgrade.name || c.name,
+          printed_name: paperUpgrade.printed_name || undefined,
+          printedName: paperUpgrade.printed_name || undefined,
+          flavor_name: paperUpgrade.flavor_name || undefined,
+          flavorName: paperUpgrade.flavor_name || undefined,
+          type_line: typeLine,
+          typeLine: typeLine,
+          mana_cost: manaCost,
+          manaCost: manaCost,
+          oracle_text: paperUpgrade.oracle_text || paperUpgrade.card_faces?.[0]?.oracle_text || c.oracle_text,
+          keywords: paperUpgrade.keywords || c.keywords,
+          cmc: paperUpgrade.cmc ?? c.cmc ?? 0,
+          imageUrl: img || c.imageUrl,
+          backImageUrl: backImg,
+          colors,
+          color_identity: colorIdentity,
+          colorIdentity: colorIdentity,
+          rarity: paperUpgrade.rarity || c.rarity || 'common',
+          set: (paperUpgrade.set || '').toLowerCase(),
+          set_name: paperUpgrade.set_name || '',
+          setName: paperUpgrade.set_name || '',
+          collector_number: paperUpgrade.collector_number || '',
+          collectorNumber: paperUpgrade.collector_number || '',
+          priceUsd: Number.isFinite(usdNum) ? usdNum : c.priceUsd,
+          priceUsdFoil: Number.isFinite(usdFoilNum) ? usdFoilNum : c.priceUsdFoil,
+          legalities: paperUpgrade.legalities || c.legalities,
+          digital: false,
+          games: paperUpgrade.games,
+          isGamechanger: isGc,
+          game_changer: isGc,
+          is_game_changer: isGc,
+          game_changer_category: gcCategory,
+          gameChangerCategory: gcCategory,
+        };
+      }
+
       const scryfallId = (typeof c.scryfallId === 'string' ? c.scryfallId : '').toLowerCase().trim();
       const rawName = typeof c.name === 'string' ? c.name : '';
       const exact = rawName.toLowerCase().trim();
@@ -541,6 +667,12 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(matched) || isCardGamechanger(c));
         const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(matched) ?? getCardGamechangerCategory(c) ?? null;
 
+        const upgradedFromDigital =
+          (isDigitalOnlyCard(c) && !isDigitalOnlyCard(matched)) ||
+          (!isDigitalOnlyCard(matched) && Boolean(matched.id) && Boolean(scryfallId) && matched.id.toLowerCase() !== scryfallId) ||
+          (!isDigitalOnlyCard(matched) && !setCode && Boolean(matched.name) && Boolean(c.name) &&
+            matched.name.toLowerCase().trim() !== c.name.toLowerCase().trim() &&
+            !matched.name.toLowerCase().startsWith(c.name.toLowerCase().trim() + ' //'));
         const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
         const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
         const matchedColsNorm = sortWUBRG(colors).join(',');
@@ -550,28 +682,36 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         const gcCatMismatch = (c.game_changer_category ?? null) !== gcCategory;
         const oracleMismatch = !c.oracle_text && Boolean(matched.oracle_text || matched.card_faces?.[0]?.oracle_text);
         const imgMismatch = !c.imageUrl && Boolean(img);
+        const setMismatch = !setCode && Boolean(matched.set);
 
-        if (typeMismatch || colorMismatch || manaMismatch || gcMismatch || gcCatMismatch || oracleMismatch || imgMismatch) {
+        if (upgradedFromDigital || typeMismatch || colorMismatch || manaMismatch || gcMismatch || gcCatMismatch || oracleMismatch || imgMismatch || setMismatch) {
           changed = true;
+          if (upgradedFromDigital) upgradedCardIds.add(c.id);
           return {
             ...c,
             scryfallId: matched.id || c.scryfallId,
+            name: upgradedFromDigital ? (matched.name || c.name) : c.name,
+            printed_name: upgradedFromDigital ? (matched.printed_name || undefined) : c.printed_name,
+            printedName: upgradedFromDigital ? (matched.printed_name || undefined) : c.printedName,
+            flavor_name: upgradedFromDigital ? (matched.flavor_name || undefined) : c.flavor_name,
+            flavorName: upgradedFromDigital ? (matched.flavor_name || undefined) : c.flavorName,
             type_line: typeLine,
             typeLine: typeLine,
             mana_cost: manaCost,
             manaCost: manaCost,
             oracle_text: matched.oracle_text || matched.card_faces?.[0]?.oracle_text || c.oracle_text,
             cmc: matched.cmc ?? c.cmc ?? 0,
-            imageUrl: img || c.imageUrl,
+            imageUrl: upgradedFromDigital ? (img || c.imageUrl) : (c.imageUrl || img),
             colors,
             color_identity: colorIdentity,
             colorIdentity: colorIdentity,
             rarity: matched.rarity || c.rarity || 'common',
-            set: c.set || matched.set || '',
-            set_name: matched.set_name || c.set_name || c.setName,
-            setName: matched.set_name || c.setName || c.set_name,
-            collector_number: c.collector_number || c.collectorNumber || matched.collector_number || '',
-            collectorNumber: c.collector_number || c.collectorNumber || matched.collector_number || '',
+            set: upgradedFromDigital ? (matched.set || '').toLowerCase() : (c.set || matched.set || ''),
+            set_name: upgradedFromDigital ? (matched.set_name || '') : (matched.set_name || c.set_name || c.setName),
+            setName: upgradedFromDigital ? (matched.set_name || '') : (matched.set_name || c.setName || c.set_name),
+            collector_number: upgradedFromDigital ? (matched.collector_number || '') : (c.collector_number || c.collectorNumber || matched.collector_number || ''),
+            collectorNumber: upgradedFromDigital ? (matched.collector_number || '') : (c.collector_number || c.collectorNumber || matched.collector_number || ''),
+            ...(upgradedFromDigital ? { digital: false, games: matched.games } : {}),
             isGamechanger: isGc,
             game_changer: isGc,
             is_game_changer: isGc,
@@ -599,12 +739,27 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
     });
 
     if (changed) {
+      // Also update commander / cover metadata if a commander card was upgraded from digital-only to paper
+      const updatedCmdrs = updatedCards.filter((c) => c && c.category === 'commander');
+      const commanderWasUpgraded = updatedCmdrs.some((c) => upgradedCardIds.has(c.id));
       const enrichedDeck: Deck = {
         ...deck,
         cards: updatedCards,
+        ...(commanderWasUpgraded && updatedCmdrs.length > 0
+          ? {
+              commanderId: updatedCmdrs[0].scryfallId || deck.commanderId,
+              commanderName: updatedCmdrs.length > 1
+                ? updatedCmdrs.map((c) => c.name).join(' // ')
+                : updatedCmdrs[0].name,
+              commanderArtUrl: updatedCmdrs[0].imageUrl || deck.commanderArtUrl,
+              coverCardUrl: updatedCmdrs[0].imageUrl || deck.coverCardUrl,
+            }
+          : {}),
         updatedAt: Date.now(),
       };
-      await DeckService.saveDeck(enrichedDeck, { forceRemoteSave: true, skipSnapshot: true });
+      if (options?.persist !== false) {
+        await DeckService.saveDeck(enrichedDeck, { forceRemoteSave: true, skipSnapshot: true });
+      }
       return enrichedDeck;
     }
   } catch (err) {
@@ -4588,8 +4743,8 @@ export class DeckService {
     return normalizeBinderCard(card);
   }
 
-  static async enrichDeckCards(deck: Deck): Promise<Deck> {
-    return enrichDeckCards(deck);
+  static async enrichDeckCards(deck: Deck, options?: { persist?: boolean }): Promise<Deck> {
+    return enrichDeckCards(deck, options);
   }
 
   static async enrichBinderCards(binderIdOrAll?: string): Promise<{ enrichedCount: number; totalCards: number }> {

@@ -574,23 +574,33 @@ export function combineBatchScannedCards<T extends { card: any; isFoil: boolean;
 }
 
 /**
- * Set codes for digital-only / Magic Online / MTG Arena exclusive sets.
+ * Set codes for digital-only / Magic Online / MTG Arena exclusive sets
+ * (sourced from Scryfall /sets where digital === true).
  */
-const DIGITAL_ONLY_SET_CODES = new Set([
-  'vma', 'me1', 'me2', 'me3', 'me4', 'tpr', 'pmo', 'pmodo', 'mpr', 'pala',
-  'pz1', 'pz2', 'td0', 'td2', 'anb', 'ana', 'xana', 'oana',
-  'pw21', 'pw22', 'pw23', 'pw24',
-  'ye22', 'ye23', 'ye24', 'ybro', 'yone', 'ywoe', 'ylci', 'ymkm', 'yotj', 'yblb', 'ydsk', 'yfdn',
-  'rmh1', 'psdg', 'hjps', 'pnat', 'phead',
-  'akr', 'klr', 'sir', 'sis', 'ea1', 'ea2', 'ea3', 'hbg', 'j21', 'prm',
+export const DIGITAL_ONLY_SET_CODES = new Set([
+  // MTG Arena Universes Within / Through the Omenpaths (e.g. Spider-Man Arena reskins like Ademi of the Silkchutes)
+  'om1', 'omb',
+  // MTG Arena Alchemy sets
+  'y22', 'y23', 'y24', 'y25', 'y26', 'ye22', 'ye23', 'ye24',
+  'ymid', 'yneo', 'ysnc', 'ydmu', 'ybro', 'yone', 'ywoe', 'ylci', 'ymkm',
+  'yotj', 'yblb', 'ydsk', 'yfdn', 'ydft', 'ytdm', 'yeoe', 'yecl', 'ysos', 'yfra',
+  'hbg',
+  // MTG Arena Remastered, Anthologies, Pioneer Masters, Jumpstart Exclusives, NPE
+  'pio', 'pa1', 'aa1', 'aa2', 'aa3', 'aa4',
+  'akr', 'klr', 'sir', 'sis', 'ea1', 'ea2', 'ea3', 'j21', 'ajmp',
   'ha1', 'ha2', 'ha3', 'ha4', 'ha5', 'ha6', 'ha7',
-  'arena', 'mtgo', 'ydft', 'y22', 'y23', 'y24', 'y25'
+  'anb', 'ana', 'xana', 'oana', 'pana', 'arena',
+  // Magic Online (MTGO) & legacy digital-only sets
+  'vma', 'me1', 'me2', 'me3', 'me4', 'tpr', 'pmo', 'pmoa', 'pmodo', 'mpr', 'pala',
+  'pz1', 'pz2', 'td0', 'td2', 'prm', 'mtgo',
+  'pw21', 'pw22', 'pw23', 'pw24',
+  'rmh1', 'psdg', 'past', 'hjps', 'pnat', 'phead',
 ]);
 
 /**
  * Keywords in set names that indicate digital/online-only sets.
  */
-const DIGITAL_SET_NAME_REGEX = /\b(magic online|mtgo|vintage masters|tempest remastered|masters edition|alchemy|vanguard|treasure chest|digital promo|amonkhet remastered|kaladesh remastered|shadows over innistrad remastered|historic anthology|explorer anthology)\b/i;
+const DIGITAL_SET_NAME_REGEX = /\b(through the omenpaths|pioneer masters|pioneer anthology|arena anthology|arena beginner|arena new player|mtg arena|jumpstart:\s*historic horizons|jumpstart arena|shadows of the past|magic online|mtgo|vintage masters|tempest remastered|masters edition|alchemy|vanguard|treasure chest|digital promo|amonkhet remastered|kaladesh remastered|shadows over innistrad remastered|historic anthology|explorer anthology|sega dreamcast|astral cards)\b/i;
 
 /**
  * Returns true if a Scryfall card or printing is digital-only / Magic Online / Arena exclusive.
@@ -614,15 +624,15 @@ export function isDigitalOnlyCard(card: any): boolean {
     return true;
   }
 
-  // 4. Set code check
+  // 4. Set code check (explicit digital set codes + Alchemy y-prefixed set codes)
   const setCode = (card.set || card.set_code || card.setCode || '').toLowerCase().trim();
-  if (DIGITAL_ONLY_SET_CODES.has(setCode)) {
+  if (setCode && (DIGITAL_ONLY_SET_CODES.has(setCode) || /^y[a-z0-9]{2,3}$/i.test(setCode))) {
     return true;
   }
 
   // 5. Set name check
   const setName = (card.set_name || card.setName || '').toLowerCase();
-  if (DIGITAL_SET_NAME_REGEX.test(setName)) {
+  if (setName && DIGITAL_SET_NAME_REGEX.test(setName)) {
     return true;
   }
 
@@ -635,5 +645,66 @@ export function isDigitalOnlyCard(card: any): boolean {
 export function filterPaperCardsOnly<T = ScryfallCard>(cards: T[]): T[] {
   if (!Array.isArray(cards)) return [];
   return cards.filter((c) => !isDigitalOnlyCard(c));
+}
+
+/**
+ * Returns ONLY physical paper cards when at least one paper version exists;
+ * falls back to returning the digital-only cards ONLY when zero paper versions exist.
+ */
+export function filterPaperOrDigitalOnlyFallback<T = ScryfallCard>(cards: T[]): T[] {
+  if (!Array.isArray(cards) || cards.length === 0) return [];
+  const paper = cards.filter((c) => !isDigitalOnlyCard(c));
+  return paper.length > 0 ? paper : cards;
+}
+
+const PREFERRED_PAPER_SET_TYPES = new Set([
+  'expansion',
+  'core',
+  'commander',
+  'masters',
+  'draft_innovation',
+  'starter',
+  'funny',
+  'box',
+  'duel_deck',
+  'planechase',
+  'archenemy',
+  'from_the_vault',
+  'spellbook',
+  'arsenal',
+]);
+
+/**
+ * Picks the best canonical physical paper printing from a list of printings.
+ * Prefers main/regular paper sets over promos/inserts, standard art with images,
+ * canonical names (no alternate printed/flavor skin), and lowest base collector number.
+ */
+export function pickPreferredPaperPrinting<T = ScryfallCard>(prints: T[]): T | null {
+  const paper = filterPaperCardsOnly(prints);
+  if (paper.length === 0) return null;
+
+  const scorePrint = (p: any): [number, number, number, number, number] => {
+    const setType = String(p?.set_type || p?.setType || '').toLowerCase();
+    const isMainSet = PREFERRED_PAPER_SET_TYPES.has(setType) ? 0 : (setType === '' ? 1 : 2);
+    const hasImg = Boolean(p?.image_uris?.normal || p?.card_faces?.[0]?.image_uris?.normal || p?.imageUrl) ? 0 : 1;
+    const hasAltSkin = Boolean(p?.printed_name || p?.printedName || p?.flavor_name || p?.flavorName) ? 1 : 0;
+    const promoTypes = Array.isArray(p?.promo_types) ? p.promo_types : [];
+    const isPromoVariant = promoTypes.length > 0 ? 1 : 0;
+    const rawNum = String(p?.collector_number ?? p?.collectorNumber ?? '');
+    const numericNum = parseInt(rawNum.replace(/[^0-9]/g, ''), 10);
+    const collectorScore = Number.isFinite(numericNum) ? numericNum : 99999;
+    return [isMainSet, hasImg, hasAltSkin, isPromoVariant, collectorScore];
+  };
+
+  const sorted = [...paper].sort((a, b) => {
+    const sa = scorePrint(a);
+    const sb = scorePrint(b);
+    for (let i = 0; i < sa.length; i++) {
+      if (sa[i] !== sb[i]) return sa[i] - sb[i];
+    }
+    return 0;
+  });
+
+  return sorted[0] || null;
 }
 

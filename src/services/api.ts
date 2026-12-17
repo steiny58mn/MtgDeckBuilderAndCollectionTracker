@@ -3,7 +3,7 @@ import { ScryfallCard } from '../types/mtg';
 import { getApiBaseUrl, apiFetch, DEFAULT_PROD_API_URL } from '../config/apiConfig';
 import { GamechangerService } from './gamechangerService';
 import { getPartnerApiQuery, getCardPartnerInfo, getCandidatePartnerNames, filterAvailablePartners, sortCardsByName, setCardCacheLookup, setFullTypeCacheLookup, isBareStrippedCardType, isInvalidCardType } from '../utils/deckUtils';
-import { filterPaperCardsOnly, isDigitalOnlyCard } from '../utils/cardUtils';
+import { filterPaperCardsOnly, isDigitalOnlyCard, pickPreferredPaperPrinting } from '../utils/cardUtils';
 import {
   KNOWN_CONSPIRACY_NAMES,
   isConspiracyCardName,
@@ -1038,7 +1038,7 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
           GamechangerService.registerCardsFromLookup([json.data]);
           const norm = normalizeFrostpointCard(json.data);
           cardByIdCache.set(lower, norm);
-          if (norm.name) {
+          if (norm.name && !isDigitalOnlyCard(norm) && !norm.digital) {
             localCardCache.set(norm.name.toLowerCase().trim(), norm);
           }
           return norm;
@@ -1055,7 +1055,7 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
   if (fallbackName && fallbackName.trim()) {
     const cleanName = fallbackName.trim().toLowerCase();
     const cachedByName = localCardCache.get(cleanName);
-    if (cachedByName) return cachedByName;
+    if (cachedByName && !isDigitalOnlyCard(cachedByName)) return cachedByName;
 
     try {
       const res = await apiFetch(`/deckbuilder/cards/${encodeURIComponent(fallbackName.trim())}`);
@@ -1064,9 +1064,11 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
         if (json.success && json.data) {
           GamechangerService.registerCardsFromLookup([json.data]);
           const norm = normalizeFrostpointCard(json.data);
-          localCardCache.set(cleanName, norm);
           if (norm.id) {
             cardByIdCache.set(norm.id.toLowerCase(), norm);
+          }
+          if (!isDigitalOnlyCard(norm) && !norm.digital) {
+            localCardCache.set(cleanName, norm);
           }
           return norm;
         }
@@ -1077,10 +1079,233 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
   return null;
 }
 
+const digitalToPaperCache = new Map<string, ScryfallCard>();
+const confirmedDigitalOnlyNoPaper = new Set<string>();
+const inFlightPaperResolutions = new Map<string, Promise<ScryfallCard | null>>();
+
+function getDigitalLookupKeys(card: {
+  id?: string;
+  scryfallId?: string;
+  name?: string;
+  printed_name?: string;
+  printedName?: string;
+  set?: string;
+  collector_number?: string;
+  collectorNumber?: string;
+} | null | undefined): string[] {
+  if (!card) return [];
+  const keys: string[] = [];
+  const rawId = String(card.scryfallId || card.id || '').trim().toLowerCase();
+  if (rawId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId)) {
+    keys.push(`id:${rawId}`);
+  }
+  const setCode = String(card.set || '').trim().toLowerCase();
+  const coll = String(card.collector_number ?? card.collectorNumber ?? '').trim().toLowerCase();
+  if (setCode && coll) {
+    keys.push(`sc:${setCode}|${coll}`);
+  }
+  const rawName = typeof card.name === 'string' ? card.name.trim().toLowerCase() : '';
+  if (rawName) {
+    keys.push(`name:${rawName}`);
+    const front = rawName.split(/\s*\/\/\s*/)[0].trim();
+    if (front && front !== rawName) keys.push(`name:${front}`);
+  }
+  const printed = String(card.printed_name || card.printedName || '').trim().toLowerCase();
+  if (printed && printed !== rawName) {
+    keys.push(`name:${printed}`);
+  }
+  return keys;
+}
+
 /**
- * Fetch all available printings and editions of a card
+ * Returns true if this digital-only card has already been verified to have NO physical paper printing
+ * (i.e. digital-only is the only version of the card).
  */
-export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCard[]> {
+export function isConfirmedDigitalOnlyCard(card: any): boolean {
+  if (!card) return false;
+  const keys = getDigitalLookupKeys(card);
+  return keys.some((k) => confirmedDigitalOnlyNoPaper.has(k));
+}
+
+/**
+ * Synchronous lookup for a previously resolved (or locally cached) physical paper printing
+ * corresponding to a digital-only card.
+ */
+export function getCachedPaperPrintingForDigitalCard(card: any): ScryfallCard | null {
+  if (!card) return null;
+  const keys = getDigitalLookupKeys(card);
+  for (const k of keys) {
+    const hit = digitalToPaperCache.get(k);
+    if (hit && !isDigitalOnlyCard(hit)) return hit;
+  }
+  const rawName = typeof card.name === 'string' ? card.name.trim() : '';
+  if (rawName) {
+    const localHit = getCardFromLocalCache(rawName);
+    if (localHit && !isDigitalOnlyCard(localHit)) {
+      return localHit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the best physical paper printing for a digital-only card (e.g. om1 "Ademi of the Silkchutes"
+ * -> spm "Spectacular Spider-Man"). Returns null ONLY when no physical paper printing exists
+ * (e.g. Alchemy-only cards where the digital printing is the only version of that card).
+ */
+export async function resolvePaperPrintingForDigitalCard(card: {
+  id?: string;
+  scryfallId?: string;
+  oracle_id?: string;
+  name?: string;
+  printed_name?: string;
+  printedName?: string;
+  set?: string;
+  collector_number?: string;
+  collectorNumber?: string;
+} | null | undefined): Promise<ScryfallCard | null> {
+  if (!card) return null;
+
+  const keys = getDigitalLookupKeys(card);
+  for (const k of keys) {
+    const hit = digitalToPaperCache.get(k);
+    if (hit && !isDigitalOnlyCard(hit)) return hit;
+  }
+  if (keys.some((k) => confirmedDigitalOnlyNoPaper.has(k))) {
+    return null;
+  }
+
+  const dedupeKey = keys[0] || String(card.name || '').trim().toLowerCase();
+  if (!dedupeKey) return null;
+  const existingFlight = inFlightPaperResolutions.get(dedupeKey);
+  if (existingFlight) return existingFlight;
+
+  const run = (async (): Promise<ScryfallCard | null> => {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rawId = String(card.scryfallId || card.id || '').trim();
+    let oracleName = typeof card.name === 'string' ? card.name.trim() : '';
+    let oracleId = typeof card.oracle_id === 'string' ? card.oracle_id.trim() : '';
+    let hadSuccessfulLookup = false;
+
+    const recordPaper = (paper: ScryfallCard): ScryfallCard => {
+      registerCardInLocalCache(paper);
+      if (paper.id) cardByIdCache.set(paper.id.toLowerCase(), paper);
+      for (const k of keys) {
+        digitalToPaperCache.set(k, paper);
+      }
+      if (oracleName) {
+        digitalToPaperCache.set(`name:${oracleName.toLowerCase()}`, paper);
+      }
+      persistLocalCards();
+      return paper;
+    };
+
+    // Step 1: If we already have a plausible Oracle name (not identical to printed_name reskin), try paper prints directly
+    if (oracleName) {
+      const prints = await fetchCardPrints(oracleName, { paperOnly: true });
+      const best = pickPreferredPaperPrinting(prints);
+      if (best) return recordPaper(best);
+    }
+
+    // Step 2: Resolve authoritative Oracle name & oracle_id from Scryfall by UUID (handles om1 cards saved under digital name or missing oracle_id)
+    if (rawId && uuidRegex.test(rawId)) {
+      try {
+        const scryById = await fetch(`https://api.scryfall.com/cards/${encodeURIComponent(rawId)}`, {
+          headers: { 'Accept': 'application/json' },
+        });
+        if (scryById.ok) {
+          hadSuccessfulLookup = true;
+          const j = await scryById.json();
+          if (typeof j?.name === 'string' && j.name.trim()) {
+            oracleName = j.name.trim();
+          }
+          if (typeof j?.oracle_id === 'string' && j.oracle_id.trim()) {
+            oracleId = j.oracle_id.trim();
+          }
+          // If the card by ID itself turns out to be paper, return it directly
+          const normById = normalizeFrostpointCard(j);
+          if (!isDigitalOnlyCard(normById)) {
+            return recordPaper(normById);
+          }
+        }
+      } catch {}
+    }
+
+    // Step 3: If we still don't have oracle_id, try Scryfall /cards/named?fuzzy= (maps e.g. "Ademi of the Silkchutes" -> "Spectacular Spider-Man")
+    const fuzzyCandidate = oracleName || String(card.printed_name || card.printedName || '').trim();
+    if (!oracleId && fuzzyCandidate) {
+      try {
+        const fuzzyRes = await fetch(
+          `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(fuzzyCandidate)}`,
+          { headers: { 'Accept': 'application/json' } }
+        );
+        if (fuzzyRes.ok) {
+          hadSuccessfulLookup = true;
+          const j = await fuzzyRes.json();
+          if (typeof j?.name === 'string' && j.name.trim()) {
+            oracleName = j.name.trim();
+          }
+          if (typeof j?.oracle_id === 'string' && j.oracle_id.trim()) {
+            oracleId = j.oracle_id.trim();
+          }
+          const normFuzzy = normalizeFrostpointCard(j);
+          if (!isDigitalOnlyCard(normFuzzy)) {
+            return recordPaper(normFuzzy);
+          }
+        }
+      } catch {}
+    }
+
+    // Step 4: Query Scryfall by oracle_id specifically for paper non-digital printings
+    if (oracleId) {
+      try {
+        const oracleUrl = `https://api.scryfall.com/cards/search?q=oracleid%3A${encodeURIComponent(oracleId)}+game%3Apaper+not%3Adigital&unique=prints&order=released&dir=desc`;
+        const oRes = await fetch(oracleUrl, { headers: { 'Accept': 'application/json' } });
+        if (oRes.ok) {
+          hadSuccessfulLookup = true;
+          const oJson = await oRes.json();
+          const paperPrints = filterPaperCardsOnly((oJson.data || []).map(normalizeFrostpointCard));
+          const best = pickPreferredPaperPrinting(paperPrints);
+          if (best) return recordPaper(best);
+        } else if (oRes.status === 404) {
+          // 404 from Scryfall search with oracleid + game:paper + not:digital confirms 0 paper printings exist!
+          hadSuccessfulLookup = true;
+        }
+      } catch {}
+    }
+
+    // Step 5: Try fetchCardPrints again if oracleName changed (e.g. "Ademi of the Silkchutes" -> "Spectacular Spider-Man")
+    if (oracleName && oracleName.toLowerCase() !== String(card.name || '').trim().toLowerCase()) {
+      const prints = await fetchCardPrints(oracleName, { paperOnly: true });
+      const best = pickPreferredPaperPrinting(prints);
+      if (best) return recordPaper(best);
+    }
+
+    if (hadSuccessfulLookup) {
+      for (const k of keys) {
+        confirmedDigitalOnlyNoPaper.add(k);
+      }
+    }
+    return null;
+  })();
+
+  inFlightPaperResolutions.set(dedupeKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightPaperResolutions.delete(dedupeKey);
+  }
+}
+
+/**
+ * Fetch all available printings and editions of a card.
+ * Always prefers physical paper printings; only falls back to digital-only printings
+ * when zero paper versions exist (unless options.paperOnly is true).
+ */
+export async function fetchCardPrints(
+  cardNameOrId: string,
+  options?: { paperOnly?: boolean }
+): Promise<ScryfallCard[]> {
   const clean = typeof cardNameOrId === 'string' ? cardNameOrId.trim() : '';
   if (!clean) return [];
 
@@ -1089,11 +1314,13 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
     UNOFFICIAL_TO_ORACLE[clean.split(/\s*\/\/\s*/)[0].trim().toLowerCase()];
   const queryName = mappedOracle ? mappedOracle.split(/\s*\/\/\s*/)[0].trim() : clean;
 
-  const cacheKey = queryName.toLowerCase();
+  const cacheKey = `${queryName.toLowerCase()}${options?.paperOnly ? '|paperOnly' : ''}`;
   const cached = printsCache.get(cacheKey);
   if (cached && cached.length > 0) {
     return cached;
   }
+
+  let digitalFallbackPrints: ScryfallCard[] = [];
 
   try {
     const res = await apiFetch(`/deckbuilder/cards/${encodeURIComponent(queryName)}/prints`, {
@@ -1102,18 +1329,20 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
     if (res.ok) {
       const json = await res.json();
       if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-        const list = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
-        if (list.length > 0) {
-          printsCache.set(cacheKey, list);
-          return list;
+        const allNormalized = json.data.map(normalizeFrostpointCard);
+        const paperList = filterPaperCardsOnly(allNormalized);
+        if (paperList.length > 0) {
+          printsCache.set(cacheKey, paperList);
+          return paperList;
         }
+        digitalFallbackPrints = allNormalized;
       }
     }
   } catch (err) {
     console.warn('[CardService] Prints error:', err);
   }
 
-  // Fallback to direct Scryfall prints search
+  // Fallback to direct Scryfall prints search (paper only first)
   try {
     const scryUrl = 'https://api.scryfall.com/cards/search?q=%21%22' + encodeURIComponent(queryName) + '%22+unique%3Aprints+game%3Apaper+not%3Adigital&order=released&dir=desc';
     const sRes = await fetch(scryUrl, {
@@ -1131,6 +1360,17 @@ export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCar
     }
   } catch (sErr) {
     console.warn('[CardService] Scryfall direct prints fallback error:', sErr);
+  }
+
+  if (options?.paperOnly) {
+    const existing = localCardCache.get(queryName.toLowerCase()) || localCardCache.get(clean.toLowerCase());
+    return existing && !isDigitalOnlyCard(existing) ? [existing] : [];
+  }
+
+  // Only if ZERO paper versions exist anywhere, fall back to digital-only printings
+  if (digitalFallbackPrints.length > 0) {
+    printsCache.set(cacheKey, digitalFallbackPrints);
+    return digitalFallbackPrints;
   }
 
   const existing = localCardCache.get(queryName.toLowerCase()) || localCardCache.get(clean.toLowerCase());
@@ -1676,6 +1916,45 @@ export async function fetchBatchCardsCollection(
       } catch (err) {
         // Silently handle Scryfall batch network / CORS errors so collection imports continue uninterrupted
       }
+    }
+  }
+
+  // 4. Replace any digital-only matches with their paper printing whenever a paper version exists
+  //    (only keeping a digital-only card if it is truly the only version of that card).
+  for (const item of itemsToFetch) {
+    const rawId = (typeof item.id === 'string' && uuidRegex.test(item.id))
+      ? item.id.toLowerCase()
+      : (typeof item.scryfallId === 'string' && uuidRegex.test(item.scryfallId))
+      ? item.scryfallId.toLowerCase()
+      : '';
+    const exact = (typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
+    const front = exact.split(/\s*\/\/\s*/)[0].trim();
+    const setCode = (typeof item.set === 'string' ? item.set : '').toLowerCase().trim();
+    const collNum = String(item.collectorNumber ?? item.collector_number ?? '').trim();
+
+    const matched =
+      (rawId ? (cardMap.get(rawId) || cardByIdCache.get(rawId)) : undefined) ||
+      (setCode && collNum ? cardMap.get(`${setCode}|${collNum}`) : undefined) ||
+      (setCode && exact ? cardMap.get(`${exact}|${setCode}`) : undefined) ||
+      cardMap.get(exact) ||
+      cardMap.get(front);
+
+    const itemLooksDigital = Boolean((matched && isDigitalOnlyCard(matched)) || isDigitalOnlyCard({ set: setCode }));
+    if (!itemLooksDigital) continue;
+
+    const paperReplacement = await resolvePaperPrintingForDigitalCard(matched || item);
+    if (paperReplacement && !isDigitalOnlyCard(paperReplacement)) {
+      registerCard(paperReplacement);
+      if (rawId) cardMap.set(rawId, paperReplacement);
+      if (setCode && collNum) cardMap.set(`${setCode}|${collNum}`, paperReplacement);
+      if (setCode && exact) cardMap.set(`${exact}|${setCode}`, paperReplacement);
+      if (setCode && front) cardMap.set(`${front}|${setCode}`, paperReplacement);
+      if (exact) cardMap.set(exact, paperReplacement);
+      if (front) cardMap.set(front, paperReplacement);
+    } else if (matched) {
+      // Confirmed digital-only card with zero paper printings: keep it accessible by name too
+      if (exact && !cardMap.has(exact)) cardMap.set(exact, matched);
+      if (front && !cardMap.has(front)) cardMap.set(front, matched);
     }
   }
 

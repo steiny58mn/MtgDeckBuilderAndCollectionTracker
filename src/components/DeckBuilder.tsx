@@ -100,7 +100,8 @@ import {
 import { ManaCostBadge } from './ManaCostBadge';
 import { ManaCurveChart } from './ManaCurveChart';
 import { resolveMtgNexusEditUrl, generateExportContent } from '../utils/deckExport';
-import { handleCardImageError, getCardImageUrl, getCardBackImageUrl, getCardFromLocalCache } from '../services/api';
+import { handleCardImageError, getCardImageUrl, getCardBackImageUrl, getCardFromLocalCache, isConfirmedDigitalOnlyCard } from '../services/api';
+import { isDigitalOnlyCard } from '../utils/cardUtils';
 import { printChecklist, ChecklistPrintItem, ChecklistPrintDeckUsage, abbreviateDeckName } from '../utils/checklistPrint';
 import { ChecklistPrintButtonGroup, getSavedPrintColumns } from './ChecklistPrintButtonGroup';
 import { cardToScryfallCard } from '../utils/collectionCardUtils';
@@ -800,21 +801,33 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     }
   }, [deck.id]);
 
-  // Automatically hydrate deck cards that are missing type, colors, or mana cost
+  // Automatically hydrate deck cards that are missing type, colors, or mana cost,
+  // OR that are from digital-only sets (e.g. om1 Through the Omenpaths) and have a paper printing available
   const lastEnrichedRef = useRef<string>('');
   useEffect(() => {
     if (!deck || !Array.isArray(deck.cards) || deck.cards.length === 0) return;
-    const missingCount = deck.cards.filter((c) => {
+    let missingCount = 0;
+    let digitalUpgradeCount = 0;
+    for (const c of deck.cards) {
+      if (!c) continue;
+      if (
+        (isDigitalOnlyCard(c) && !isConfirmedDigitalOnlyCard(c)) ||
+        (!String(c.set || '').trim() && (Boolean(c.printed_name || c.printedName) || Boolean(c.scryfallId)))
+      ) {
+        digitalUpgradeCount++;
+      }
       const rawType = (c.type_line || c.typeLine || '').trim();
       const hasType = Boolean(rawType) && !isInvalidCardType(rawType);
       const hasColorOrMana = Boolean((c.mana_cost || c.manaCost || '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
       const isLand = isCardLand(c);
-      return !hasType || (!hasColorOrMana && !isLand);
-    }).length;
+      if (!hasType || (!hasColorOrMana && !isLand)) {
+        missingCount++;
+      }
+    }
 
-    if (missingCount === 0) return;
+    if (missingCount === 0 && digitalUpgradeCount === 0) return;
 
-    const enrichmentKey = `${deck.id}:${missingCount}:${deck.cards.length}`;
+    const enrichmentKey = `${deck.id}:${missingCount}:${digitalUpgradeCount}:${deck.cards.length}`;
     if (lastEnrichedRef.current === enrichmentKey) return;
     lastEnrichedRef.current = enrichmentKey;
 
@@ -831,7 +844,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [deck?.id, deck?.cards?.length]);
+  }, [deck?.id, deck?.cards]);
 
   useEffect(() => {
     if (!hasUnsavedChanges) {
@@ -1115,8 +1128,26 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       (h) => (h.id || h.historyId) === selectedHistoryId || h.historyId === selectedHistoryId
     );
 
+    let isMounted = true;
+
+    const applyHistoricalDeckWithPaperUpgrade = (candidateDeck: Deck) => {
+      setHistoricalDeck(candidateDeck);
+      const hasDigital = (candidateDeck.cards || []).some(
+        (c) => c && ((isDigitalOnlyCard(c) && !isConfirmedDigitalOnlyCard(c)) || (!String(c.set || '').trim() && Boolean(c.printed_name || c.printedName)))
+      );
+      if (hasDigital) {
+        DeckService.enrichDeckCards(candidateDeck, { persist: false })
+          .then((upgraded) => {
+            if (isMounted && upgraded && upgraded !== candidateDeck) {
+              setHistoricalDeck(upgraded);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
     if (existing && Array.isArray(existing.cards) && existing.cards.length > 0) {
-      setHistoricalDeck({
+      applyHistoricalDeckWithPaperUpgrade({
         ...deck,
         name: existing.name || deck.name,
         description: existing.description ?? deck.description,
@@ -1128,16 +1159,17 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         cards: existing.cards,
         updatedAt: existing.archivedAt || deck.updatedAt,
       });
-      return;
+      return () => {
+        isMounted = false;
+      };
     }
 
-    let isMounted = true;
     setIsHistoricalLoading(true);
     DeckService.getDeckHistorySnapshot(deck.id, selectedHistoryId)
       .then((snapshot) => {
         if (!isMounted) return;
         if (snapshot) {
-          setHistoricalDeck({
+          applyHistoricalDeckWithPaperUpgrade({
             ...deck,
             name: snapshot.name || deck.name,
             description: snapshot.description ?? deck.description,
