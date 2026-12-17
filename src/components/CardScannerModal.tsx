@@ -1016,7 +1016,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({
 
     try {
       const itemNames = getCardNames(item.card);
-      const cleanName = (itemNames.actualName || item.card.name).split(' // ')[0].trim();
+      const cleanName = String(itemNames.actualName || item.card.name || '').split(' // ')[0].trim();
       const rawPrints = await fetchCardPrints(cleanName);
       const prints = filterPaperCardsOnly(rawPrints);
       if (Array.isArray(prints) && prints.length > 0) {

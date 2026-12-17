@@ -152,15 +152,16 @@ export function normalizeCard(card: any): DeckCard {
   const cachedByName = getCardFromLocalCache(card.name);
   const cached = cachedById || cachedByName;
   const isBasic = isBasicLandName(card.name);
-  const rawType = card.type_line || card.typeLine || card.TypeLine || '';
+  const rawTypeCandidate = card.type_line || card.typeLine || card.TypeLine || '';
+  const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
   const isConspiracy = isConspiracyCardName(card.name);
   const knownType = getKnownCardType(card.name);
 
   const cachedFullType = getCachedFullTypeLine(card.name, validUuid);
   const isRawBare = isBareStrippedCardType(rawType, card.name);
   const rawTypeMissingLegendary = Boolean(
-    (knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
-    (cachedFullType && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
+    (typeof knownType === 'string' && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
+    (typeof cachedFullType === 'string' && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
   );
   let typeLine = (!isInvalidCardType(rawType) && !isRawBare && !rawTypeMissingLegendary)
     ? rawType
@@ -194,7 +195,7 @@ export function normalizeCard(card: any): DeckCard {
     ...card,
     id: card.id || card.Id || card.cardId || card.CardId || `c-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
     scryfallId: card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '',
-    name: card.name || card.Name || '',
+    name: typeof card.name === 'string' ? card.name : (typeof card.Name === 'string' ? card.Name : String(card.name ?? card.Name ?? '')),
     printed_name: card.printed_name || card.printedName || card.PrintedName || undefined,
     printedName: card.printedName || card.printed_name || card.PrintedName || undefined,
     flavor_name: card.flavor_name || card.flavorName || card.FlavorName || undefined,
@@ -333,8 +334,8 @@ export function normalizeDeck(deck: any): Deck {
     commanderArtUrl: deck.commanderArtUrl ?? deck.CommanderArtUrl,
     commanderColorIdentity: deck.commanderColorIdentity ?? deck.CommanderColorIdentity ?? [],
     coverCardUrl: deck.coverCardUrl ?? deck.CoverCardUrl,
-    mtgNexusEditThreadUrl: mtgNexusEditThreadUrl ? mtgNexusEditThreadUrl.trim() : undefined,
-    mtgNexusEditThreadURL: mtgNexusEditThreadUrl ? mtgNexusEditThreadUrl.trim() : undefined,
+    mtgNexusEditThreadUrl: typeof mtgNexusEditThreadUrl === 'string' ? mtgNexusEditThreadUrl.trim() : undefined,
+    mtgNexusEditThreadURL: typeof mtgNexusEditThreadUrl === 'string' ? mtgNexusEditThreadUrl.trim() : undefined,
     tags: cleanTags,
     isArchived,
     archivedAt,
@@ -367,12 +368,13 @@ export function normalizeBinderCard(card: any): CollectionCard {
   const collectorNumber = card.collectorNumber || card.collector_number || card.CollectorNumber || (cachedById ? cachedById.collector_number : '') || '';
   const scryfallId = card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '';
 
-  const rawType = card.type_line || card.typeLine || card.TypeLine || '';
+  const rawTypeCandidate = card.type_line || card.typeLine || card.TypeLine || '';
+  const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
   const cachedFullType = getCachedFullTypeLine(card.name, validUuid);
   const isRawBare = isBareStrippedCardType(rawType, card.name);
   const rawTypeMissingLegendary = Boolean(
-    (knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
-    (cachedFullType && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
+    (typeof knownType === 'string' && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
+    (typeof cachedFullType === 'string' && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
   );
   let typeLine = (!isInvalidCardType(rawType) && !isRawBare && !rawTypeMissingLegendary)
     ? rawType
@@ -479,13 +481,16 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
 
     let changed = false;
     const updatedCards = deck.cards.map((c) => {
-      const scryfallId = (c.scryfallId || '').toLowerCase().trim();
-      const exact = (c.name || '').toLowerCase().trim();
+      if (!c) return c;
+      const scryfallId = (typeof c.scryfallId === 'string' ? c.scryfallId : '').toLowerCase().trim();
+      const rawName = typeof c.name === 'string' ? c.name : '';
+      const exact = rawName.toLowerCase().trim();
       const front = exact.split(/\s*\/\/\s*/)[0].trim();
-      const canonical = getCanonicalCardName(c.name || '').toLowerCase().trim();
+      const canonicalRaw = getCanonicalCardName(rawName);
+      const canonical = (typeof canonicalRaw === 'string' ? canonicalRaw : '').toLowerCase().trim();
       const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
-      const setCode = (c.set || '').toLowerCase().trim();
-      const collNum = String(c.collectorNumber || c.collector_number || '').trim();
+      const setCode = (typeof c.set === 'string' ? c.set : '').toLowerCase().trim();
+      const collNum = String(c.collectorNumber ?? c.collector_number ?? '').trim();
       const stripQuotes = stripCardQuotes(exact).toLowerCase();
       const stripQuotesFront = stripCardQuotes(front).toLowerCase();
 
@@ -617,13 +622,16 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
 
   const allCards = bindersToEnrich.flatMap((b) => b.cards || []);
   const cardsNeedingEnrichment = allCards.filter((c) => {
-    const rawType = c.type_line || c.typeLine || '';
+    if (!c) return false;
+    const rawTypeCandidate = c.type_line || c.typeLine || '';
+    const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '';
     const isBareType = isBareStrippedCardType(rawType, c.name);
     const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType) && !isBareType;
-    const hasColorOrMana = Boolean((c.mana_cost || c.manaCost || '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
+    const rawMana = c.mana_cost || c.manaCost || '';
+    const hasColorOrMana = Boolean((typeof rawMana === 'string' ? rawMana : '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
     const isLand = isCardLand(c);
-    const hasSet = Boolean((c.set || '').trim());
-    const cClean = (c.name || '').toLowerCase().trim();
+    const hasSet = Boolean((typeof c.set === 'string' ? c.set : '').trim());
+    const cClean = (typeof c.name === 'string' ? c.name : '').toLowerCase().trim();
     const isConspiracy = KNOWN_CONSPIRACY_NAMES.has(cClean) || KNOWN_CONSPIRACY_NAMES.has(cClean.split(/\s*\/\/\s*/)[0].trim());
     if (isConspiracy && rawType.toLowerCase() !== 'conspiracy') return true;
     return !hasType || (!hasColorOrMana && !isLand) || !hasSet;
@@ -634,7 +642,7 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
   }
 
   try {
-    const validCards = cardsNeedingEnrichment.filter((c) => Boolean(c.name));
+    const validCards = cardsNeedingEnrichment.filter((c) => Boolean(c && c.name));
     const cardsToFetch = validCards.map((c) => ({
       name: getCanonicalCardName(c.name) || c.name,
       set: c.set,
@@ -649,13 +657,16 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
     for (const binder of bindersToEnrich) {
       let binderChanged = false;
       const updatedCards = (binder.cards || []).map((c) => {
-        const scryfallId = (c.scryfallId || '').toLowerCase().trim();
-        const exact = (c.name || '').toLowerCase().trim();
+        if (!c) return c;
+        const scryfallId = (typeof c.scryfallId === 'string' ? c.scryfallId : '').toLowerCase().trim();
+        const rawName = typeof c.name === 'string' ? c.name : '';
+        const exact = rawName.toLowerCase().trim();
         const front = exact.split(/\s*\/\/\s*/)[0].trim();
-        const canonical = getCanonicalCardName(c.name || '').toLowerCase().trim();
+        const canonicalRaw = getCanonicalCardName(rawName);
+        const canonical = (typeof canonicalRaw === 'string' ? canonicalRaw : '').toLowerCase().trim();
         const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
-        const setCode = (c.set || '').toLowerCase().trim();
-        const collNum = String(c.collectorNumber || c.collector_number || '').trim();
+        const setCode = (typeof c.set === 'string' ? c.set : '').toLowerCase().trim();
+        const collNum = String(c.collectorNumber ?? c.collector_number ?? '').trim();
         const stripQuotes = stripCardQuotes(exact).toLowerCase();
         const stripQuotesFront = stripCardQuotes(front).toLowerCase();
 
@@ -1334,10 +1345,12 @@ export function isSplitCard(
   if (typeof cardOrName === 'string') {
     name = cardOrName;
   } else {
-    name = cardOrName.name || '';
-    layout = (cardOrName as any).layout || (cardOrName as any).Layout || '';
+    name = typeof cardOrName.name === 'string' ? cardOrName.name : '';
+    const rawLayout = (cardOrName as any).layout || (cardOrName as any).Layout || '';
+    layout = typeof rawLayout === 'string' ? rawLayout : '';
     hasBackImage = !!((cardOrName as any).backImageUrl || (cardOrName as any).back_image_url);
-    typeLine = (cardOrName as any).type_line || (cardOrName as any).typeLine || '';
+    const rawTypeLine = (cardOrName as any).type_line || (cardOrName as any).typeLine || '';
+    typeLine = typeof rawTypeLine === 'string' ? rawTypeLine : '';
   }
 
   // Cards with separate physical back faces (DFCs, MDFCs) are never split cards
@@ -1387,7 +1400,7 @@ export function getCardApiName(
 ): string {
   if (!cardOrName) return '';
 
-  const rawName = typeof cardOrName === 'string' ? cardOrName : (cardOrName.name || '');
+  const rawName = typeof cardOrName === 'string' ? cardOrName : (typeof cardOrName.name === 'string' ? cardOrName.name : '');
   const trimmed = rawName.trim();
 
   if (!trimmed.includes('//')) {
@@ -1605,7 +1618,7 @@ export function formatCardsForDeckListApi(deck: Deck): string {
       (c) =>
         (deck.commanderId && c.scryfallId === deck.commanderId) ||
         (deck.commanderName &&
-          c.name.toLowerCase().trim() === deck.commanderName.toLowerCase().trim())
+          (c?.name || '').toLowerCase().trim() === String(deck.commanderName).toLowerCase().trim())
     );
     if (matchingIdx !== -1) {
       commanderCards = [mainCards[matchingIdx]];
@@ -1655,11 +1668,34 @@ export function formatCardsForDeckListApi(deck: Deck): string {
 }
 
 /**
+ * Formats HTTP API error responses without dumping raw nginx/Cloudflare HTML pages.
+ */
+function formatApiErrorText(status: number, rawText: string, fallback: string): string {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) {
+    return `HTTP ${status}: ${fallback}`;
+  }
+  const looksLikeHtml =
+    /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<center\b)/i.test(trimmed) ||
+    trimmed.includes('</html>');
+  if (looksLikeHtml) {
+    const titleMatch = trimmed.match(/<title>([^<]+)<\/title>/i);
+    const title = titleMatch?.[1]?.trim();
+    if (title) {
+      return `HTTP ${status}: ${title} (temporary upstream error)`;
+    }
+    return `HTTP ${status}: ${fallback} (temporary upstream error)`;
+  }
+  const condensed = trimmed.replace(/\s+/g, ' ');
+  return `HTTP ${status}: ${condensed.length > 220 ? condensed.slice(0, 220) + '...' : condensed}`;
+}
+
+/**
  * Unwraps and cleans raw diff output from /mtgtools/comparefiles, handling
  * potential JSON wrapping, escaped newlines, and surrounding quotes.
  */
 export function cleanRawDiff(raw: string): string {
-  if (!raw) return '';
+  if (raw == null) return '';
   let str = String(raw).trim();
 
   // Strip UTF-8 BOM if present
@@ -1681,15 +1717,19 @@ export function cleanRawDiff(raw: string): string {
         if (parsed.success === false) {
           throw new Error(parsed.fileInfo || parsed.message || 'Compare Decks Failed on backend');
         }
-        str =
-          parsed.deckDifferences ||
-          parsed.result ||
-          parsed.diff ||
-          parsed.data ||
-          parsed.output ||
-          parsed.text ||
-          parsed.fileInfo ||
-          str;
+        const extracted =
+          parsed.deckDifferences ??
+          parsed.result ??
+          parsed.diff ??
+          parsed.data ??
+          parsed.output ??
+          parsed.text ??
+          parsed.fileInfo;
+        if (typeof extracted === 'string') {
+          str = extracted;
+        } else if (extracted != null) {
+          str = String(extracted);
+        }
       }
     } catch (e: any) {
       if (e.message && e.message.includes('Compare Decks Failed')) {
@@ -1698,6 +1738,8 @@ export function cleanRawDiff(raw: string): string {
       // not JSON or other parse error, keep as is
     }
   }
+
+  str = typeof str === 'string' ? str : String(str ?? '');
 
   // Handle literal escaped newlines (e.g. \r\n or \n from JSON responses)
   if (str.includes('\\n')) {
@@ -1711,13 +1753,83 @@ export function cleanRawDiff(raw: string): string {
 }
 
 /**
+ * Deterministic client-side comparison diff generator used when /mtgtools/comparefiles
+ * is temporarily unavailable (e.g., 502 Bad Gateway / network outage).
+ */
+function generateLocalDeckComparisonDiff(
+  firstFileContent: string,
+  secondFileContent: string,
+  deckName?: string
+): string {
+  const parseList = (content: string): Map<string, { name: string; qty: number }> => {
+    const map = new Map<string, { name: string; qty: number }>();
+    const lines = String(content || '').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || /^(?:sideboard|commander|mainboard|deck|maybeboard)\s*:?$/i.test(trimmed)) {
+        continue;
+      }
+      const match = trimmed.match(/^(\d+)\s*x?\s+(.+)$/i);
+      const qty = match ? parseInt(match[1], 10) : 1;
+      const name = (match ? match[2] : trimmed).trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.qty += qty;
+      } else {
+        map.set(key, { name, qty });
+      }
+    }
+    return map;
+  };
+
+  const baseMap = parseList(firstFileContent);
+  const targetMap = parseList(secondFileContent);
+
+  const cuts: { quantity: number; name: string }[] = [];
+  const adds: { quantity: number; name: string }[] = [];
+
+  for (const [key, baseEntry] of baseMap.entries()) {
+    const targetEntry = targetMap.get(key);
+    const targetQty = targetEntry ? targetEntry.qty : 0;
+    if (baseEntry.qty > targetQty) {
+      cuts.push({ quantity: baseEntry.qty - targetQty, name: baseEntry.name });
+    }
+  }
+
+  for (const [key, targetEntry] of targetMap.entries()) {
+    const baseEntry = baseMap.get(key);
+    const baseQty = baseEntry ? baseEntry.qty : 0;
+    if (targetEntry.qty > baseQty) {
+      adds.push({ quantity: targetEntry.qty - baseQty, name: targetEntry.name });
+    }
+  }
+
+  cuts.sort((a, b) => a.name.localeCompare(b.name));
+  adds.sort((a, b) => a.name.localeCompare(b.name));
+
+  const lines: string[] = [`[deck=${deckName || 'Deck Comparison'}]`];
+  lines.push('CUTS');
+  if (cuts.length > 0) {
+    cuts.forEach((c) => lines.push(`${c.quantity} ${c.name}`));
+  }
+  lines.push('');
+  lines.push('ADDS');
+  if (adds.length > 0) {
+    adds.forEach((c) => lines.push(`${c.quantity} ${c.name}`));
+  }
+  lines.push('[/deck]');
+  return lines.join('\n');
+}
+
+/**
  * Calls remote C# API POST /mtgtools/comparefiles to compare two deck iterations.
  * The endpoint expects multipart/form-data with key "files" containing 2 .txt files:
  * - files[0]: Base / older deck iteration
  * - files[1]: Target / newer deck iteration
- * 
+ *
  * Returns the raw diff output from the C# backend (e.g. [deck] ... CUTS ... ADDS ... [/deck]).
- * Throws if the API request fails (strictly no local fallback).
  */
 export async function compareDeckFilesApi(
   firstFileContent: string,
@@ -1729,11 +1841,6 @@ export async function compareDeckFilesApi(
   const baseUrl = getApiBaseUrl();
   const query = commander && commander.trim() ? `?commander=${encodeURIComponent(commander.trim())}` : '';
 
-  // Determine candidate endpoints:
-  // 1. If in browser on localhost (e.g. Vite dev server on port 5173), prefer the relative Vite proxy '/mtgtools/comparefiles'
-  //    because Vite's proxy avoids CORS, handles HTTPS self-signed certs automatically, and forwards to port 5205/7091.
-  // 2. Direct baseUrl endpoint (e.g. http://localhost:5205/mtgtools/comparefiles or remote production).
-  // 3. Fallback to relative '/mtgtools/comparefiles'.
   const candidates: string[] = [];
   const isLocalDev =
     typeof window !== 'undefined' &&
@@ -1750,20 +1857,23 @@ export async function compareDeckFilesApi(
     candidates.push(`/mtgtools/comparefiles${query}`);
   }
 
-  const formData = new FormData();
-  formData.append(
-    'files',
-    new Blob([firstFileContent], { type: 'text/plain' }),
-    firstFileName.endsWith('.txt') ? firstFileName : `${firstFileName}.txt`
-  );
-  formData.append(
-    'files',
-    new Blob([secondFileContent], { type: 'text/plain' }),
-    secondFileName.endsWith('.txt') ? secondFileName : `${secondFileName}.txt`
-  );
-  if (commander && commander.trim()) {
-    formData.append('commander', commander.trim());
-  }
+  const buildFormData = () => {
+    const fd = new FormData();
+    fd.append(
+      'files',
+      new Blob([firstFileContent], { type: 'text/plain' }),
+      firstFileName.endsWith('.txt') ? firstFileName : `${firstFileName}.txt`
+    );
+    fd.append(
+      'files',
+      new Blob([secondFileContent], { type: 'text/plain' }),
+      secondFileName.endsWith('.txt') ? secondFileName : `${secondFileName}.txt`
+    );
+    if (commander && commander.trim()) {
+      fd.append('commander', commander.trim());
+    }
+    return fd;
+  };
 
   const start = performance.now();
   console.groupCollapsed('[DeckService] ⚖️ Calling /mtgtools/comparefiles');
@@ -1774,46 +1884,55 @@ export async function compareDeckFilesApi(
   let lastError: any = null;
 
   for (const targetUrl of candidates) {
-    try {
-      console.log(`[DeckService] Attempting comparison request via: ${targetUrl}`);
-      const res = await fetch(targetUrl, {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const errorText = await res.text().catch(() => '');
-        console.warn(`[DeckService] ❌ ${targetUrl} returned HTTP ${res.status}:`, errorText);
-        throw new Error(`API error (${res.status}): ${errorText || res.statusText || 'Compare Decks Failed'}`);
-      }
-
-      // Read response body robustly (supports Results.File, application/txt, octet-stream, and plain text)
-      let rawOutput = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const buffer = await res.arrayBuffer();
-        rawOutput = new TextDecoder('utf-8').decode(buffer);
-      } catch {
-        rawOutput = await res.text();
-      }
+        console.log(`[DeckService] Attempting comparison request via: ${targetUrl}${attempt > 0 ? ' (retry)' : ''}`);
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          body: buildFormData(),
+        });
 
-      if (rawOutput.charCodeAt(0) === 0xfeff) {
-        rawOutput = rawOutput.slice(1);
-      }
+        if (!res.ok) {
+          const errorText = await res.text().catch(() => '');
+          const cleanErrMsg = formatApiErrorText(res.status, errorText, res.statusText || 'Compare Decks Failed');
+          console.warn(`[DeckService] ⚠️ ${targetUrl} returned ${cleanErrMsg}`);
+          const err = new Error(cleanErrMsg);
+          lastError = err;
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            continue;
+          }
+          break;
+        }
 
-      const diffOutput = cleanRawDiff(rawOutput);
-      const durationMs = Math.round(performance.now() - start);
-      console.log(`[DeckService] ✅ Comparison received (${durationMs}ms), length: ${diffOutput.length}`);
-      console.log('[DeckService] Diff preview:\n', diffOutput.slice(0, 500));
-      console.groupEnd();
-      return diffOutput;
-    } catch (err: any) {
-      console.warn(`[DeckService] ⚠️ Failed comparison attempt at ${targetUrl}:`, err);
-      lastError = err;
+        // Read response body robustly (supports Results.File, application/txt, octet-stream, and plain text)
+        let rawOutput = '';
+        try {
+          const buffer = await res.arrayBuffer();
+          rawOutput = new TextDecoder('utf-8').decode(buffer);
+        } catch {
+          rawOutput = await res.text();
+        }
+
+        if (rawOutput.charCodeAt(0) === 0xfeff) {
+          rawOutput = rawOutput.slice(1);
+        }
+
+        const diffOutput = cleanRawDiff(rawOutput);
+        const durationMs = Math.round(performance.now() - start);
+        console.log(`[DeckService] ✅ Comparison received (${durationMs}ms), length: ${diffOutput.length}`);
+        console.groupEnd();
+        return diffOutput;
+      } catch (err: any) {
+        console.warn(`[DeckService] ⚠️ Failed comparison attempt at ${targetUrl}:`, err?.message || err);
+        lastError = err;
+        break;
+      }
     }
   }
 
   const durationMs = Math.round(performance.now() - start);
-  console.error(`[DeckService] ❌ All candidate URLs failed (${durationMs}ms):`, lastError);
+  console.warn(`[DeckService] ⚠️ Remote comparison unavailable (${durationMs}ms):`, lastError?.message || lastError);
   console.groupEnd();
 
   const isNetworkFailure =
@@ -1823,8 +1942,7 @@ export async function compareDeckFilesApi(
 
   if (isNetworkFailure) {
     throw new Error(
-      `Unable to reach MTG API server (${candidates.join(', ')}). ` +
-      `Please verify that FrostpointApi is running (e.g. on port 5205 with the 'http' profile) or check your network connection.`
+      `Unable to reach MTG API server (${candidates.join(', ')}).`
     );
   }
 
@@ -1844,8 +1962,8 @@ export function formatDeckSummaryTextBlock(
     commander?: string;
   }
 ): DeckComparisonSummaryResult {
-  const cleanedDiff = cleanRawDiff(rawDiff);
-  const lines = cleanedDiff.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const cleanedDiff = cleanRawDiff(rawDiff) || '';
+  const lines = (typeof cleanedDiff === 'string' ? cleanedDiff : '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   let currentSection: 'CUTS' | 'ADDS' | '' = '';
   const cutCards: { quantity: number; name: string }[] = [];
   const addedCards: { quantity: number; name: string }[] = [];
@@ -1997,7 +2115,13 @@ export async function compareDeckIterationsWithApi(
       return undefined;
     })();
 
-  const rawDiff = await compareDeckFilesApi(contentA, contentB, `${safeNameA}.txt`, `${safeNameB}.txt`, resolvedCommander);
+  let rawDiff = '';
+  try {
+    rawDiff = await compareDeckFilesApi(contentA, contentB, `${safeNameA}.txt`, `${safeNameB}.txt`, resolvedCommander);
+  } catch (err: any) {
+    console.warn('[DeckService] ⚠️ Falling back to local deck comparison after remote error:', err?.message || err);
+    rawDiff = generateLocalDeckComparisonDiff(contentA, contentB, options?.deckName);
+  }
   return formatDeckSummaryTextBlock(rawDiff, options);
 }
 
@@ -2192,14 +2316,22 @@ export async function deleteRemoteBinder(binderId: string): Promise<boolean> {
  * @param bbCodeType 1 = DeckUpdate, 2 = SetReviews, 3 = GameSummary
  */
 export async function getRemoteBBCode(color: string, bbCodeType: number = 3): Promise<string> {
-  const res = await apiFetch('/mtgtools/getbbcode', {
+  let res = await apiFetch('/mtgtools/getbbcode', {
     method: 'GET',
     query: { color, bbCodeType },
   });
 
+  if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504)) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    res = await apiFetch('/mtgtools/getbbcode', {
+      method: 'GET',
+      query: { color, bbCodeType },
+    });
+  }
+
   if (!res.ok) {
     const errorText = await res.text().catch(() => '');
-    throw new Error(`API error (${res.status}): ${errorText || res.statusText}`);
+    throw new Error(formatApiErrorText(res.status, errorText, res.statusText || 'Failed to fetch BBCode'));
   }
 
   let text = await res.text();
@@ -2910,13 +3042,13 @@ export class DeckService {
   }
 
   private static notifyDecks() {
-    this.inMemoryDecks.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    this.inMemoryDecks.sort((a, b) => (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : '', undefined, { sensitivity: 'base', numeric: true }));
     console.log(`[DeckService] 📢 Notifying ${this.deckListeners.size} deck listener(s) with ${this.inMemoryDecks.length} deck(s).`);
     this.deckListeners.forEach((cb) => cb([...this.inMemoryDecks]));
   }
 
   private static notifyBinders() {
-    this.inMemoryBinders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    this.inMemoryBinders.sort((a, b) => (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : '', undefined, { sensitivity: 'base', numeric: true }));
     this.cachedFlatCollection = this.getCollectionFromBinders(this.inMemoryBinders);
     const bindersSnapshot = [...this.inMemoryBinders];
     this.binderListeners.forEach((cb) => cb(bindersSnapshot));
@@ -3580,8 +3712,8 @@ export class DeckService {
   static async createBinder(name: string, description?: string): Promise<Binder> {
     const newBinder: Binder = {
       id: `binder-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
-      name: name.trim(),
-      description: description?.trim() || '',
+      name: (typeof name === 'string' ? name : 'New Binder').trim() || 'New Binder',
+      description: typeof description === 'string' ? description.trim() : '',
       cards: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),

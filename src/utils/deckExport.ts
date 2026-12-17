@@ -109,37 +109,38 @@ export const EXPORT_FORMATS: ExportFormatOption[] = [
  * 1. TappedOut
  */
 export function generateTappedOut(deck: Deck): string {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
   const lines: string[] = [];
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  const mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
-  const maybeCards = deck.cards.filter((c) => c.category === 'maybeboard');
+  const commanderCards = safeCards.filter((c) => c.category === 'commander');
+  const mainCards = safeCards.filter((c) => c.category === 'main');
+  const sideCards = safeCards.filter((c) => c.category === 'sideboard');
+  const maybeCards = safeCards.filter((c) => c.category === 'maybeboard');
 
   commanderCards.forEach((c) => {
-    const setPart = c.set ? ` (${c.set.toUpperCase()})` : '';
+    const setPart = typeof c.set === 'string' && c.set ? ` (${c.set.toUpperCase()})` : '';
     const foilPart = c.isFoil ? ' *F*' : '';
-    lines.push(`${c.quantity}x ${c.name}${setPart} *CMDR*${foilPart}`);
+    lines.push(`${c.quantity || 1}x ${c.name || ''}${setPart} *CMDR*${foilPart}`);
   });
 
   mainCards.forEach((c) => {
-    const setPart = c.set ? ` (${c.set.toUpperCase()})` : '';
+    const setPart = typeof c.set === 'string' && c.set ? ` (${c.set.toUpperCase()})` : '';
     const foilPart = c.isFoil ? ' *F*' : '';
-    lines.push(`${c.quantity}x ${c.name}${setPart}${foilPart}`);
+    lines.push(`${c.quantity || 1}x ${c.name || ''}${setPart}${foilPart}`);
   });
 
   sideCards.forEach((c) => {
-    const setPart = c.set ? ` (${c.set.toUpperCase()})` : '';
+    const setPart = typeof c.set === 'string' && c.set ? ` (${c.set.toUpperCase()})` : '';
     const foilPart = c.isFoil ? ' *F*' : '';
-    lines.push(`SB: ${c.quantity}x ${c.name}${setPart}${foilPart}`);
+    lines.push(`SB: ${c.quantity || 1}x ${c.name || ''}${setPart}${foilPart}`);
   });
 
   if (maybeCards.length > 0) {
     lines.push('');
     lines.push('Maybeboard:');
     maybeCards.forEach((c) => {
-      const setPart = c.set ? ` (${c.set.toUpperCase()})` : '';
+      const setPart = typeof c.set === 'string' && c.set ? ` (${c.set.toUpperCase()})` : '';
       const foilPart = c.isFoil ? ' *F*' : '';
-      lines.push(`${c.quantity}x ${c.name}${setPart}${foilPart}`);
+      lines.push(`${c.quantity || 1}x ${c.name || ''}${setPart}${foilPart}`);
     });
   }
 
@@ -150,15 +151,16 @@ export function generateTappedOut(deck: Deck): string {
  * 3. Moxfield
  */
 export function generateMoxfield(deck: Deck): string {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
   const lines: string[] = [];
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  const mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
-  const maybeCards = deck.cards.filter((c) => c.category === 'maybeboard');
+  const commanderCards = safeCards.filter((c) => c.category === 'commander');
+  const mainCards = safeCards.filter((c) => c.category === 'main');
+  const sideCards = safeCards.filter((c) => c.category === 'sideboard');
+  const maybeCards = safeCards.filter((c) => c.category === 'maybeboard');
 
   const formatCard = (c: DeckCard) => {
-    let line = `${c.quantity} ${c.name}`;
-    if (c.set) {
+    let line = `${c.quantity || 1} ${c.name || ''}`;
+    if (typeof c.set === 'string' && c.set) {
       line += ` (${c.set.toUpperCase()})`;
       if (c.collector_number) {
         line += ` ${c.collector_number}`;
@@ -211,7 +213,7 @@ export function formatCardNameForMTGO(
   card: DeckCard | { name?: string; layout?: string; backImageUrl?: string; type_line?: string } | string
 ): string {
   if (!card) return '';
-  const rawName = typeof card === 'string' ? card : (card.name || '');
+  const rawName = typeof card === 'string' ? card : (typeof card.name === 'string' ? card.name : '');
   const trimmed = rawName.trim();
 
   if (!trimmed.includes('//')) {
@@ -232,18 +234,19 @@ export function formatCardNameForMTGO(
  * 4. Magic Online (MTGO) Text
  */
 export function generateMTGOText(deck: Deck): string {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
   const lines: string[] = [];
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  const mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
+  const commanderCards = safeCards.filter((c) => c.category === 'commander');
+  const mainCards = safeCards.filter((c) => c.category === 'main');
+  const sideCards = safeCards.filter((c) => c.category === 'sideboard');
 
-  commanderCards.forEach((c) => lines.push(`${c.quantity} ${formatCardNameForMTGO(c)}`));
-  mainCards.forEach((c) => lines.push(`${c.quantity} ${formatCardNameForMTGO(c)}`));
+  commanderCards.forEach((c) => lines.push(`${c.quantity || 1} ${formatCardNameForMTGO(c)}`));
+  mainCards.forEach((c) => lines.push(`${c.quantity || 1} ${formatCardNameForMTGO(c)}`));
 
   if (sideCards.length > 0) {
     lines.push('');
     lines.push('Sideboard');
-    sideCards.forEach((c) => lines.push(`${c.quantity} ${formatCardNameForMTGO(c)}`));
+    sideCards.forEach((c) => lines.push(`${c.quantity || 1} ${formatCardNameForMTGO(c)}`));
   }
 
   return lines.join('\n');
@@ -253,14 +256,16 @@ export function generateMTGOText(deck: Deck): string {
  * Magic Online .dek XML format
  */
 export function generateMTGODekXml(deck: Deck): string {
-  let commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  let mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
+  let commanderCards = safeCards.filter((c) => c.category === 'commander');
+  let mainCards = safeCards.filter((c) => c.category === 'main');
+  const sideCards = safeCards.filter((c) => c.category === 'sideboard');
 
   // If no cards are categorized as commander, but commanderName is defined, check mainCards
-  if (commanderCards.length === 0 && deck.commanderName) {
+  if (commanderCards.length === 0 && typeof deck?.commanderName === 'string' && deck.commanderName) {
+    const cmdrLower = deck.commanderName.toLowerCase();
     const matchingCmdr = mainCards.find(
-      (c) => c.name.toLowerCase() === deck.commanderName?.toLowerCase()
+      (c) => (typeof c.name === 'string' ? c.name.toLowerCase() : '') === cmdrLower
     );
     if (matchingCmdr) {
       commanderCards = [matchingCmdr];
@@ -304,15 +309,16 @@ export function generateMTGODekXml(deck: Deck): string {
  * 5. Archidekt
  */
 export function generateArchidekt(deck: Deck): string {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
   const lines: string[] = [];
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  const mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
-  const maybeCards = deck.cards.filter((c) => c.category === 'maybeboard');
+  const commanderCards = safeCards.filter((c) => c.category === 'commander');
+  const mainCards = safeCards.filter((c) => c.category === 'main');
+  const sideCards = safeCards.filter((c) => c.category === 'sideboard');
+  const maybeCards = safeCards.filter((c) => c.category === 'maybeboard');
 
   const formatCard = (c: DeckCard) => {
-    let line = `${c.quantity}x ${c.name}`;
-    if (c.set) {
+    let line = `${c.quantity || 1}x ${c.name || ''}`;
+    if (typeof c.set === 'string' && c.set) {
       line += ` (${c.set.toUpperCase()}`;
       if (c.collector_number) {
         line += `:${c.collector_number}`;
@@ -386,16 +392,17 @@ export function generateCSV(deck: Deck): string {
 
   const rows: string[] = [headers.join(',')];
 
-  deck.cards.forEach((c) => {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
+  safeCards.forEach((c) => {
     const rawPrice = c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0;
     const unitPrice = typeof rawPrice === 'number' ? rawPrice : (parseFloat(String(rawPrice)) || 0);
-    const lineTotal = ((Number(unitPrice) || 0) * c.quantity).toFixed(2);
+    const lineTotal = ((Number(unitPrice) || 0) * (c.quantity || 1)).toFixed(2);
     rows.push(
       [
-        c.quantity,
-        c.name,
-        c.category,
-        c.set ? c.set.toUpperCase() : '',
+        c.quantity || 1,
+        c.name || '',
+        c.category || 'main',
+        typeof c.set === 'string' && c.set ? c.set.toUpperCase() : '',
         c.set_name || '',
         c.collector_number || '',
         c.type_line || '',
@@ -443,16 +450,17 @@ export function generateExcelTSV(deck: Deck): string {
 
   const rows: string[] = [headers.join('\t')];
 
-  deck.cards.forEach((c) => {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
+  safeCards.forEach((c) => {
     const rawPrice = c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0;
     const unitPrice = typeof rawPrice === 'number' ? rawPrice : (parseFloat(String(rawPrice)) || 0);
-    const lineTotal = ((Number(unitPrice) || 0) * c.quantity).toFixed(2);
+    const lineTotal = ((Number(unitPrice) || 0) * (c.quantity || 1)).toFixed(2);
     rows.push(
       [
-        c.quantity,
-        c.name,
-        c.category,
-        c.set ? c.set.toUpperCase() : '',
+        c.quantity || 1,
+        c.name || '',
+        c.category || 'main',
+        typeof c.set === 'string' && c.set ? c.set.toUpperCase() : '',
         c.collector_number || '',
         c.type_line || '',
         c.mana_cost || '',
@@ -483,19 +491,21 @@ export function generateExcelWorkbook(deck: Deck): string {
   let grandTotal = 0;
   let totalCards = 0;
 
-  deck.cards.forEach((c) => {
+  const safeCards = Array.isArray(deck?.cards) ? deck.cards.filter(Boolean) : [];
+  safeCards.forEach((c) => {
     const rawPrice = c.isFoil && c.priceUsdFoil ? c.priceUsdFoil : c.priceUsd || 0;
     const unitPrice = typeof rawPrice === 'number' ? rawPrice : (parseFloat(String(rawPrice)) || 0);
-    const lineTotal = unitPrice * c.quantity;
+    const qty = c.quantity || 1;
+    const lineTotal = unitPrice * qty;
     grandTotal += lineTotal;
-    totalCards += c.quantity;
+    totalCards += qty;
 
     tableRows += `
       <tr>
-        <td style="text-align:center;mso-number-format:'0';">${c.quantity}</td>
+        <td style="text-align:center;mso-number-format:'0';">${qty}</td>
         <td><strong>${escapeHtml(c.name)}</strong></td>
         <td style="text-transform:capitalize;">${escapeHtml(c.category)}</td>
-        <td style="text-align:center;font-family:monospace;">${escapeHtml((c.set || '').toUpperCase())}</td>
+        <td style="text-align:center;font-family:monospace;">${escapeHtml((typeof c.set === 'string' ? c.set : '').toUpperCase())}</td>
         <td style="text-align:center;mso-number-format:'\\@';">${escapeHtml(c.collector_number || '')}</td>
         <td>${escapeHtml(c.type_line || '')}</td>
         <td style="text-align:center;">${escapeHtml(c.mana_cost || '')}</td>
@@ -512,7 +522,7 @@ export function generateExcelWorkbook(deck: Deck): string {
     <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
     <head>
       <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-      <!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>${escapeHtml(deck.name)}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
+      <!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>${escapeHtml(deck?.name || 'Deck')}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
       <style>
         body { font-family: Calibri, sans-serif; font-size: 11pt; }
         table { border-collapse: collapse; width: 100%; }
@@ -523,8 +533,8 @@ export function generateExcelWorkbook(deck: Deck): string {
       </style>
     </head>
     <body>
-      <h2>${escapeHtml(deck.name)} (${escapeHtml(deck.format)})</h2>
-      ${deck.description ? `<p>${escapeHtml(deck.description)}</p>` : ''}
+      <h2>${escapeHtml(deck?.name || 'Deck')} (${escapeHtml(deck?.format || '')})</h2>
+      ${deck?.description ? `<p>${escapeHtml(deck.description)}</p>` : ''}
       <table>
         <thead>
           <tr>
@@ -594,17 +604,18 @@ export function generateExportContent(format: ExportFormatKey, deck: Deck): stri
  * Falls back to the deck name if no commander is assigned.
  */
 export function getExportFilenameBase(deck: Deck): string {
-  let rawName = deck.commanderName;
+  if (!deck) return 'Deck';
+  let rawName = typeof deck.commanderName === 'string' ? deck.commanderName : '';
 
-  if (!rawName && deck.cards && deck.cards.length > 0) {
-    const commanderCards = deck.cards.filter((c) => c.category === 'commander');
+  if (!rawName && Array.isArray(deck.cards) && deck.cards.length > 0) {
+    const commanderCards = deck.cards.filter((c) => c && c.category === 'commander');
     if (commanderCards.length > 0) {
-      rawName = commanderCards.map((c) => c.name).join(' ');
+      rawName = commanderCards.map((c) => c.name || '').filter(Boolean).join(' ');
     }
   }
 
-  if (!rawName || !rawName.trim()) {
-    rawName = deck.name || 'Deck';
+  if (!rawName || typeof rawName !== 'string' || !rawName.trim()) {
+    rawName = (typeof deck.name === 'string' && deck.name.trim()) ? deck.name : 'Deck';
   }
 
   // Remove apostrophes directly so "Praetors'" -> "Praetors", "Urza's" -> "Urzas"

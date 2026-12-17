@@ -57,8 +57,9 @@ const BinderCardTileInner: React.FC<BinderCardTileProps> = ({
   const isFoilLocked = (!canFoil && !card.isFoil) || (!canNonfoil && card.isFoil);
 
   const names = getCardNames(card);
-  const faceParts = names.actualName.includes(' // ') ? names.actualName.split(' // ') : null;
-  const displayName = isFlipped && faceParts && faceParts[1] ? faceParts[1].trim() : names.actualName;
+  const actualNameStr = typeof names.actualName === 'string' ? names.actualName : '';
+  const faceParts = actualNameStr.includes(' // ') ? actualNameStr.split(' // ') : null;
+  const displayName = isFlipped && faceParts && faceParts[1] ? faceParts[1].trim() : actualNameStr;
 
   const setCode = (card.set || (card as any).set_code || (card as any).setCode || '').toUpperCase();
   const collNum = card.collectorNumber || card.collector_number || (card as any).CollectorNumber || '';

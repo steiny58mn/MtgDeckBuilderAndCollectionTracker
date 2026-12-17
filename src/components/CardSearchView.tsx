@@ -171,16 +171,19 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
     if (!activeDeck) return [];
     const tagged = (activeDeck.cards || []).filter((c) => (c.category || '').toLowerCase() === 'commander');
     if (tagged.length > 0) return tagged;
-    if (activeDeck.commanderName) {
+    if (typeof activeDeck.commanderName === 'string' && activeDeck.commanderName.trim()) {
       const names = activeDeck.commanderName.split(' // ');
-      const primaryName = names[0].split(' + ')[0].trim().toLowerCase();
+      const primaryName = (names[0] || '').split(' + ')[0].trim().toLowerCase();
       const matched = (activeDeck.cards || []).filter(
-        (c) => c.name.toLowerCase() === primaryName || c.name.toLowerCase().startsWith(primaryName)
+        (c) => {
+          const n = String(c?.name || '').toLowerCase();
+          return n === primaryName || (primaryName && n.startsWith(primaryName));
+        }
       );
       if (matched.length > 0) return matched;
       return [{
         id: activeDeck.commanderId || 'cmdr-primary',
-        name: names[0].split(' + ')[0].trim(),
+        name: (names[0] || '').split(' + ')[0].trim(),
         category: 'commander',
         quantity: 1,
       } as DeckCard];
@@ -497,7 +500,8 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
     for (let i = 0; i < activeDeck.cards.length; i++) {
       const c = activeDeck.cards[i];
       if (!c) continue;
-      const cleanName = (getCardNames(c).oracleName || c.name || '').split(' // ')[0].trim().toLowerCase();
+      const rawOracleOrName = getCardNames(c).oracleName || c.name;
+      const cleanName = (typeof rawOracleOrName === 'string' ? rawOracleOrName : '').split(' // ')[0].trim().toLowerCase();
       let entry = map.get(cleanName);
       if (!entry) {
         entry = { total: 0, main: 0, sideboard: 0, maybeboard: 0, commander: 0 };
@@ -515,15 +519,17 @@ export const CardSearchView: React.FC<CardSearchViewProps> = ({
 
   // Helper to get count of copies of card currently in active deck (across all categories: main, sideboard, maybeboard, commander)
   const getDeckCopies = (card: ScryfallCard): number => {
-    if (!activeDeck) return 0;
-    const cleanName = (getCardNames(card).oracleName || card.name || '').split(' // ')[0].trim().toLowerCase();
+    if (!activeDeck || !card) return 0;
+    const rawOracleOrName = getCardNames(card).oracleName || card.name;
+    const cleanName = (typeof rawOracleOrName === 'string' ? rawOracleOrName : '').split(' // ')[0].trim().toLowerCase();
     return deckCountsIndex.get(cleanName)?.total || 0;
   };
 
   // Helper to get count of copies of card in a specific category
   const getDeckCopiesByCategory = (card: ScryfallCard, category: DeckCategory): number => {
-    if (!activeDeck) return 0;
-    const cleanName = (getCardNames(card).oracleName || card.name || '').split(' // ')[0].trim().toLowerCase();
+    if (!activeDeck || !card) return 0;
+    const rawOracleOrName = getCardNames(card).oracleName || card.name;
+    const cleanName = (typeof rawOracleOrName === 'string' ? rawOracleOrName : '').split(' // ')[0].trim().toLowerCase();
     const entry = deckCountsIndex.get(cleanName);
     if (!entry) return 0;
     return entry[category] || 0;
@@ -1054,7 +1060,7 @@ const displayedCards = useMemo(() => {
     }
 
     const sanitizeQuery = (rawStr: string): string => {
-      const tokens = rawStr.split(/\s+/).filter(Boolean);
+      const tokens = (typeof rawStr === 'string' ? rawStr : '').split(/\s+/).filter(Boolean);
       let seenDigital = false;
       const resultTokens = tokens.filter((t) => {
         if (t.toLowerCase() === 'not:digital') {
@@ -1145,7 +1151,7 @@ const displayedCards = useMemo(() => {
           if (priorityA !== priorityB) {
             return sortDir === 'desc' ? priorityB - priorityA : priorityA - priorityB;
           }
-          return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
+          return (getCardNames(a).actualName || a.name || '').localeCompare(getCardNames(b).actualName || b.name || '');
         });
       }
 
@@ -1160,8 +1166,8 @@ const displayedCards = useMemo(() => {
         }
         if (stats && stats.cardMap) {
           processedData.sort((a, b) => {
-            const aKey = (getCardNames(a).oracleName || a.name).toLowerCase();
-            const bKey = (getCardNames(b).oracleName || b.name).toLowerCase();
+            const aKey = (getCardNames(a).oracleName || a.name || '').toLowerCase();
+            const bKey = (getCardNames(b).oracleName || b.name || '').toLowerCase();
             const aVal = stats.cardMap.get(aKey) || 0;
             const bVal = stats.cardMap.get(bKey) || 0;
             if (aVal !== bVal) {
@@ -1178,7 +1184,7 @@ const displayedCards = useMemo(() => {
           if (aRank !== bRank) {
             return sortDir === 'asc' ? bRank - aRank : aRank - bRank;
           }
-          return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
+          return (getCardNames(a).actualName || a.name || '').localeCompare(getCardNames(b).actualName || b.name || '');
         });
       }
 
@@ -1209,8 +1215,8 @@ const displayedCards = useMemo(() => {
 
         if (sortBy === 'name') {
           processedData.sort((a, b) => {
-            const nameA = getCardNames(a).actualName || a.name;
-            const nameB = getCardNames(b).actualName || b.name;
+            const nameA = getCardNames(a).actualName || a.name || '';
+            const nameB = getCardNames(b).actualName || b.name || '';
             return sortDir === 'desc' ? nameB.localeCompare(nameA) : nameA.localeCompare(nameB);
           });
         } else if (sortBy === 'cmc') {
@@ -1220,7 +1226,7 @@ const displayedCards = useMemo(() => {
             if (cmcA !== cmcB) {
               return sortDir === 'desc' ? cmcB - cmcA : cmcA - cmcB;
             }
-            return (getCardNames(a).actualName || a.name).localeCompare(getCardNames(b).actualName || b.name);
+            return (getCardNames(a).actualName || a.name || '').localeCompare(getCardNames(b).actualName || b.name || '');
           });
         } else if (sortBy === 'usd') {
           processedData.sort((a, b) => {
@@ -1757,7 +1763,7 @@ const displayedCards = useMemo(() => {
                     {sortCardsByName<ScryfallCard>(
                       filterAvailablePartners(
                         primaryCommander,
-                        availablePartners.filter((p) => !partnerFilter || p.name.toLowerCase().includes(partnerFilter.toLowerCase())),
+                        availablePartners.filter((p) => !partnerFilter || (typeof p?.name === 'string' ? p.name : '').toLowerCase().includes(partnerFilter.toLowerCase())),
                         currentPartner
                       )
                     ).map((pCard) => {
@@ -1811,7 +1817,7 @@ const displayedCards = useMemo(() => {
                                   {pCard.name}
                                 </div>
                                 <div className="text-[10px] text-slate-400 line-clamp-1">
-                                  {pCard.type_line?.split('—')[0]}
+                                  {typeof pCard.type_line === 'string' ? pCard.type_line.split('—')[0] : ''}
                                 </div>
                               </div>
 

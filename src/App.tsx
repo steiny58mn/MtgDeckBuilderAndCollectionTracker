@@ -746,9 +746,9 @@ export default function App() {
       // Check singleton rule for commander decks across ALL boards (Main, Side, Maybe, Commander)
       const isUnlimited = canHaveAnyNumberOfCopies(card);
       if (!isUnlimited) {
-        const cleanName = (getCardNames(card).oracleName || card.name).split(' // ')[0].trim().toLowerCase();
+        const cleanName = String(getCardNames(card).oracleName || card.name || '').split(' // ')[0].trim().toLowerCase();
         const alreadyInDeck = latestActiveDeck.cards.some(
-          (c) => (getCardNames(c).oracleName || c.name).split(' // ')[0].trim().toLowerCase() === cleanName
+          (c) => String(getCardNames(c).oracleName || c?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName
         );
         if (alreadyInDeck) {
           showToast(`"${getCardNames(card).actualName || card.name}" is already in your Commander deck (1 copy limit across Main, Side, and Maybeboard).`, 'info');
@@ -850,7 +850,7 @@ export default function App() {
     if (!activeDeck) return;
     const latestActiveDeck = DeckService.getLocalDecks().find((d) => d.id === activeDeck.id) || activeDeck;
     const currentCards = [...latestActiveDeck.cards];
-    const cleanName = card.name.split(' // ')[0].trim().toLowerCase();
+    const cleanName = String(card?.name || '').split(' // ')[0].trim().toLowerCase();
 
     // Prefer exact printing match in that category first, then fall back to matching card name
     let targetIdx = currentCards.findIndex(
@@ -858,7 +858,7 @@ export default function App() {
     );
     if (targetIdx < 0) {
       targetIdx = currentCards.findIndex(
-        (c) => c.category === category && c.name.split(' // ')[0].trim().toLowerCase() === cleanName
+        (c) => c.category === category && String(c?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName
       );
     }
     if (targetIdx < 0) return;
@@ -915,9 +915,9 @@ export default function App() {
 
       const isUnlimited = canHaveAnyNumberOfCopies(item);
       if (!isUnlimited) {
-        const cleanName = item.name.split(' // ')[0].trim().toLowerCase();
+        const cleanName = String(item?.name || '').split(' // ')[0].trim().toLowerCase();
         const alreadyInDeck = latestActiveDeck.cards.some(
-          (c) => c.category !== 'maybeboard' && c.name.split(' // ')[0].trim().toLowerCase() === cleanName
+          (c) => c.category !== 'maybeboard' && String(c?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName
         );
         if (alreadyInDeck) {
           showToast(`"${item.name}" is already in your Commander deck (1 copy limit).`, 'info');

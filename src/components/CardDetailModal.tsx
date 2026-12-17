@@ -121,7 +121,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     try {
       setIsLoadingPrintings(true);
       const names = getCardNames(displayCard);
-      const cleanName = (names.oracleName || displayCard.name).split(' // ')[0].trim();
+      const cleanName = String(names.oracleName || displayCard.name || '').split(' // ')[0].trim();
       const prints = await fetchCardPrints(cleanName);
       if (Array.isArray(prints) && prints.length > 0) {
         setPrintingsList(prints);
@@ -178,7 +178,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     setPrintingToast(null);
 
     const scryId = (card as any).scryfallId || (card as any).scryfall_id;
-    const cleanName = (card.name || '').trim();
+    const cleanName = (typeof card.name === 'string' ? card.name : '').trim();
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const query = (scryId && uuidRegex.test(scryId))
       ? scryId
@@ -230,7 +230,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
         // Update card in activeDeck if matching (ONLY missing fields, NEVER overwrite scryfallId, set, or imageUrl!)
         if (activeDeck && Array.isArray(activeDeck.cards)) {
           const deckCardId = (card as any).deckCardId || card.id;
-          const matchingIndex = activeDeck.cards.findIndex((c) => c.id === deckCardId || c.name.toLowerCase().trim() === exact);
+          const matchingIndex = activeDeck.cards.findIndex((c) => c.id === deckCardId || String(c?.name || '').toLowerCase().trim() === exact);
           if (matchingIndex >= 0) {
             const oldC = activeDeck.cards[matchingIndex];
             const updatedC: DeckCard = {

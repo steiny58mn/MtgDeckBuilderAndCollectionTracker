@@ -15,7 +15,7 @@ export interface ParsedCsvCard {
 }
 
 export function parseCollectionCsv(csvText: string): ParsedCsvCard[] {
-  if (!csvText || !csvText.trim()) return [];
+  if (!csvText || typeof csvText !== 'string' || !csvText.trim()) return [];
 
   // Remove potential UTF-8 BOM
   const cleanedCsv = csvText.replace(/^\uFEFF/, '');
@@ -271,9 +271,11 @@ export function convertParsedCardsToCollectionCards(
   const now = Date.now();
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+  if (!Array.isArray(parsed)) return cards;
   parsed.forEach((item, index) => {
+    if (!item || typeof item.name !== 'string' || !item.name.trim()) return;
     const knownMedian = getKnownMedianPrice(item.name);
-    const cachedById = (item.scryfallId && uuidRegex.test(item.scryfallId)) ? cardByIdCache.get(item.scryfallId) : null;
+    const cachedById = (typeof item.scryfallId === 'string' && uuidRegex.test(item.scryfallId)) ? cardByIdCache.get(item.scryfallId) : null;
     const cachedByName = getCardFromLocalCache(item.name);
     const cached = cachedById || cachedByName;
     const typeLine = cached?.type_line || (isBasicLandName(item.name) ? 'Basic Land' : '');
@@ -287,9 +289,13 @@ export function convertParsedCardsToCollectionCards(
     // If an exact Scryfall ID was matched in cache, use its authoritative edition attributes.
     // NEVER borrow an arbitrary edition's set, collector number, or scryfall ID from generic name cache!
     const isExactCached = Boolean(cachedById);
-    const effectiveSet = (isExactCached ? (cachedById?.set || '').toLowerCase() : (item.set || '').toLowerCase());
-    const effectiveSetName = (isExactCached ? (cachedById?.set_name || cachedById?.set || '') : (item.setName || (item.set ? item.set.toUpperCase() : '')));
-    const effectiveCollectorNumber = isExactCached ? String(cachedById?.collector_number || '') : (item.collectorNumber || '');
+    const safeCachedSet = typeof cachedById?.set === 'string' ? cachedById.set : '';
+    const safeItemSet = typeof item.set === 'string' ? item.set : '';
+    const effectiveSet = isExactCached ? safeCachedSet.toLowerCase() : safeItemSet.toLowerCase();
+    const effectiveSetName = isExactCached
+      ? (cachedById?.set_name || safeCachedSet || '')
+      : (item.setName || (safeItemSet ? safeItemSet.toUpperCase() : ''));
+    const effectiveCollectorNumber = isExactCached ? String(cachedById?.collector_number ?? '') : String(item.collectorNumber ?? '');
     const effectiveScryfallId = item.scryfallId || (isExactCached ? (cachedById?.id || '') : '');
     const imageUrl = (effectiveScryfallId && uuidRegex.test(effectiveScryfallId))
       ? `https://api.scryfall.com/cards/${effectiveScryfallId}?format=image&version=large`

@@ -102,14 +102,15 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   };
 
   const getCardImage = (name: string): string => {
-    const c = cardMap.get(name.toLowerCase());
+    const safeName = typeof name === 'string' ? name : '';
+    const c = cardMap.get(safeName.toLowerCase());
     if (c?.imageUrl) {
       return c.imageUrl.replace('version=small', 'version=normal');
     }
     if (c?.scryfallId) {
       return `https://api.scryfall.com/cards/${c.scryfallId}?format=image&version=normal`;
     }
-    return `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(name)}&format=image&version=normal`;
+    return `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(safeName)}&format=image&version=normal`;
   };
 
   const updateHoverPos = (clientX: number, clientY: number) => {
@@ -146,8 +147,9 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
   };
 
   const handleAddToDeck = (cardName: string) => {
-    const cardData = cardMap.get(cardName.toLowerCase());
-    onAddCard?.(cardName, cardData);
+    const safeName = typeof cardName === 'string' ? cardName : '';
+    const cardData = cardMap.get(safeName.toLowerCase());
+    onAddCard?.(safeName, cardData);
     setActionFeedback((prev) => ({ ...prev, [cardName]: 'Added' }));
     setTimeout(() => {
       setActionFeedback((prev) => {
@@ -286,9 +288,15 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
       ]);
 
       const map = new Map<string, DeckCard>();
-      (deck.cards || []).forEach((c) => map.set(c.name.toLowerCase(), c));
-      cardsA.forEach((c) => map.set(c.name.toLowerCase(), c));
-      cardsB.forEach((c) => map.set(c.name.toLowerCase(), c));
+      (deck.cards || []).forEach((c) => {
+        if (c?.name) map.set(String(c.name).toLowerCase(), c);
+      });
+      cardsA.forEach((c) => {
+        if (c?.name) map.set(String(c.name).toLowerCase(), c);
+      });
+      cardsB.forEach((c) => {
+        if (c?.name) map.set(String(c.name).toLowerCase(), c);
+      });
       setCardMap(map);
 
       const labelA = getIterationName(activeBaseId, historyToUse);
@@ -305,8 +313,8 @@ export const DeckCompareModal: React.FC<DeckCompareModalProps> = ({
       setCutsToggled({});
       setAddsToggled({});
     } catch (err: any) {
-      console.error('[DeckCompareModal] Comparison failed:', err);
-      setError(err.message || 'Failed to compare deck iterations via /mtgtools/comparefiles');
+      console.warn('[DeckCompareModal] Comparison failed:', err);
+      setError(err?.message || 'Failed to compare deck iterations');
     } finally {
       setIsLoading(false);
     }

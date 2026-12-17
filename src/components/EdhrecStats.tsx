@@ -31,9 +31,9 @@ export const CardSynergyPercentage: React.FC<{ commanderName: string, cardName: 
   useEffect(() => {
     let active = true;
     getCommanderData(commanderName).then(data => {
-      if (active && data) {
-        const cleanCardName = cardName.split(' // ')[0].trim().toLowerCase();
-        const pct = data.cardMap.get(cleanCardName) ?? data.cardMap.get(cardName.toLowerCase());
+      if (active && data && cardName) {
+        const cleanCardName = String(cardName).split(' // ')[0].trim().toLowerCase();
+        const pct = data.cardMap.get(cleanCardName) ?? data.cardMap.get(String(cardName).toLowerCase());
         if (pct !== undefined) {
           setPercentage(pct * 100);
         }

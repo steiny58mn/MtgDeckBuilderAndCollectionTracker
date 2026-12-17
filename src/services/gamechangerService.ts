@@ -9,14 +9,16 @@
 import { getApiBaseUrl } from '../config/apiConfig';
 import { Deck, DeckCard } from '../types/mtg';
 
-const STORAGE_CACHE_KEY = 'mtg_gamechangers_cache_v3';
-const LEGACY_CACHE_KEY = 'mtg_gamechangers_cache_v2';
+const STORAGE_CACHE_KEY = 'mtg_gamechangers_cache_v4';
+const PREVIOUS_CACHE_KEYS = ['mtg_gamechangers_cache_v3', 'mtg_gamechangers_cache_v2'];
 
 export interface GamechangerCacheEntry {
   isGamechanger: boolean;
   category: string | null;
   verifiedFromApi?: boolean;
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class GamechangerService {
   // Map of normalized card name (lowercase) -> { isGamechanger, category, verifiedFromApi }
@@ -41,7 +43,7 @@ export class GamechangerService {
           const parsed = JSON.parse(raw);
           if (typeof parsed === 'object' && parsed !== null) {
             for (const [k, v] of Object.entries(parsed)) {
-              const key = k.toLowerCase().trim();
+              const key = this.normalizeName(k);
               if (!key) continue;
               if (typeof v === 'boolean') {
                 this.cache.set(key, {
@@ -64,22 +66,41 @@ export class GamechangerService {
             }
           }
         } else {
-          // Seed initial boolean hints from legacy v2 cache if v3 doesn't exist yet
-          const legacyRaw = localStorage.getItem(LEGACY_CACHE_KEY);
-          if (legacyRaw) {
-            const legacyParsed = JSON.parse(legacyRaw);
-            if (typeof legacyParsed === 'object' && legacyParsed !== null) {
-              for (const [k, v] of Object.entries(legacyParsed)) {
-                if (typeof v === 'boolean') {
-                  this.cache.set(k.toLowerCase().trim(), {
-                    isGamechanger: v,
-                    category: null,
-                    verifiedFromApi: false,
-                  });
+          // Seed only positive gamechanger hints (unverified) from older cache keys so any poisoned false entries are discarded
+          for (const legacyKey of PREVIOUS_CACHE_KEYS) {
+            const legacyRaw = localStorage.getItem(legacyKey);
+            if (!legacyRaw) continue;
+            try {
+              const legacyParsed = JSON.parse(legacyRaw);
+              if (typeof legacyParsed === 'object' && legacyParsed !== null) {
+                for (const [k, v] of Object.entries(legacyParsed)) {
+                  const key = this.normalizeName(k);
+                  if (!key || this.cache.has(key)) continue;
+                  if (v === true) {
+                    this.cache.set(key, {
+                      isGamechanger: true,
+                      category: null,
+                      verifiedFromApi: false,
+                    });
+                  } else if (v && typeof v === 'object' && (v as any).isGamechanger === true) {
+                    const entry = v as any;
+                    const cat =
+                      typeof entry.category === 'string' && entry.category.trim() !== ''
+                        ? entry.category.trim().toLowerCase()
+                        : null;
+                    this.cache.set(key, {
+                      isGamechanger: true,
+                      category: cat,
+                      verifiedFromApi: false,
+                    });
+                  }
                 }
               }
+            } catch {
+              // ignore malformed legacy cache
             }
           }
+          localStorage.removeItem('mtg_gamechangers_cache_v3');
         }
       } catch (err) {
         console.warn('[GamechangerService] Error reading cached gamechangers:', err);
@@ -136,6 +157,8 @@ export class GamechangerService {
   static normalizeName(name: string): string {
     if (!name || typeof name !== 'string') return '';
     return name
+      .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`]/g, "'")
+      .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
       .split(' // ')[0]
       .replace(/\s*[\(\[].*?[\)\]]/g, '')
       .toLowerCase()
@@ -196,7 +219,49 @@ export class GamechangerService {
   }
 
   /**
-   * Returns API-verified status & category if available in cache (or undefined if not verified from Frostpoint API).
+   * Detects Frostpoint /lookup unresolved placeholder stubs so they never overwrite real card state.
+   * Frostpoint returns two stub shapes on misses:
+   *  1) { id: null, scryfall_id: null, oracle_id: null, name: "<name>", is_game_changer: false }
+   *  2) { id: "<uuid>", scryfall_id: "<uuid>", oracle_id: null, name: "<uuid>", set: null, type_line: "" }
+   */
+  private static isUnresolvedStub(raw: any): boolean {
+    if (!raw || typeof raw !== 'object') return true;
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!name) return true;
+    if (raw.id === null || raw.id === undefined) return true;
+    if (raw.scryfall_id === null) return true;
+    if (UUID_REGEX.test(name) && raw.oracle_id == null) return true;
+    if (
+      raw.oracle_id == null &&
+      !raw.set &&
+      !raw.set_code &&
+      !raw.type_line &&
+      !raw.type &&
+      !raw.image_url &&
+      !raw.image_uris
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Identifies raw Frostpoint catalog API records (distinguishing them from normalized DeckCard/CollectionCard objects).
+   */
+  private static isFrostpointCatalogRecord(raw: any): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    if (this.isUnresolvedStub(raw)) return false;
+    const isAppDeckOrBinderCard =
+      Object.prototype.hasOwnProperty.call(raw, 'quantity') ||
+      Object.prototype.hasOwnProperty.call(raw, 'scryfallId') ||
+      Object.prototype.hasOwnProperty.call(raw, 'acquiredPrice') ||
+      Object.prototype.hasOwnProperty.call(raw, 'currentPriceUsd');
+    if (isAppDeckOrBinderCard) return false;
+    return this.hasExplicitFrostpointFields(raw) && Boolean(raw.oracle_id || raw.scryfall_id || raw.related_uris);
+  }
+
+  /**
+   * Returns API-verified status & category if available in cache (or on a raw Frostpoint catalog record).
    */
   static getVerifiedStatus(cardOrName: any): { isGamechanger: boolean; category: string | null } | undefined {
     this.init();
@@ -213,7 +278,7 @@ export class GamechangerService {
       };
     }
 
-    if (typeof cardOrName === 'object' && this.hasExplicitFrostpointFields(cardOrName)) {
+    if (typeof cardOrName === 'object' && this.isFrostpointCatalogRecord(cardOrName)) {
       const isGc = this.extractIsGamechanger(cardOrName);
       const cat = this.extractGamechangerCategory(cardOrName);
       if (!isGc || cat !== null) {
@@ -267,7 +332,7 @@ export class GamechangerService {
             this.cache.set(clean, {
               isGamechanger: prev?.isGamechanger || this.extractIsGamechanger(cardOrName),
               category: directCat,
-              verifiedFromApi: prev?.verifiedFromApi || this.hasExplicitFrostpointFields(cardOrName),
+              verifiedFromApi: prev?.verifiedFromApi || this.isFrostpointCatalogRecord(cardOrName),
             });
           }
         }
@@ -331,16 +396,12 @@ export class GamechangerService {
 
     let anyChanged = false;
     for (const raw of cardList) {
-      if (!raw || !raw.name) continue;
-      // If Frostpoint /lookup returned id: null (unresolved stub), skip overwriting verified cache
-      if (raw.id === null && raw.scryfall_id === undefined && raw.is_game_changer === false) {
-        continue;
-      }
+      if (this.isUnresolvedStub(raw)) continue;
 
       const clean = this.normalizeName(raw.name);
       if (!clean) continue;
 
-      const isFromFrostpoint = this.hasExplicitFrostpointFields(raw);
+      const isFromFrostpoint = this.isFrostpointCatalogRecord(raw);
       const isGc = this.extractIsGamechanger(raw);
       const rawCat = this.extractGamechangerCategory(raw);
       const previous = this.cache.get(clean);
@@ -349,9 +410,13 @@ export class GamechangerService {
         this.sessionVerifiedNames.add(clean);
       }
 
-      // Preserve existing Frostpoint category if incoming payload (e.g. Scryfall fallback) lacks category fields
-      const nextIsGc = isFromFrostpoint ? isGc : (isGc || Boolean(previous?.isGamechanger));
-      const nextCat = isFromFrostpoint ? rawCat : (rawCat ?? previous?.category ?? null);
+      // Preserve existing Frostpoint category/status if incoming payload (e.g. Scryfall fallback) lacks Frostpoint category fields
+      const nextIsGc = isFromFrostpoint
+        ? isGc
+        : (previous?.verifiedFromApi ? previous.isGamechanger : (isGc || Boolean(previous?.isGamechanger)));
+      const nextCat = isFromFrostpoint
+        ? rawCat
+        : (previous?.verifiedFromApi ? previous.category : (rawCat ?? previous?.category ?? null));
       const nextVerified = Boolean(isFromFrostpoint || previous?.verifiedFromApi);
 
       if (
@@ -377,8 +442,9 @@ export class GamechangerService {
 
   /**
    * Query gamechanger status and categories for cards directly from Frostpoint API.
-   * Uses POST /deckbuilder/cards/lookup (preferring Scryfall IDs for 100% hit rate),
-   * and falls back to GET /deckbuilder/cards/search for any cards without IDs or unresolved by /lookup.
+   * Uses POST /deckbuilder/cards/lookup (preferring Scryfall IDs for batch efficiency),
+   * and falls back to GET /deckbuilder/cards/search for any cards without valid Scryfall IDs
+   * or unresolved by /lookup (e.g. alternate printings not in local catalog).
    */
   static async queryGamechangersFromApi(
     cardsOrNames: Array<string | { name?: string; scryfallId?: string; id?: string }>
@@ -387,17 +453,29 @@ export class GamechangerService {
     const results = new Map<string, boolean>();
     if (!cardsOrNames || cardsOrNames.length === 0) return results;
 
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const uniqueItems = new Map<string, { clean: string; rawName: string; id?: string }>();
 
     for (const item of cardsOrNames) {
-      const rawName = typeof item === 'string' ? item : (item?.name || '');
+      const rawName = typeof item === 'string' ? item : (typeof item?.name === 'string' ? item.name : '');
       const clean = this.normalizeName(rawName);
       if (!clean) continue;
 
-      const frontName = rawName.split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
-      const rawId = typeof item === 'object' ? (item?.scryfallId || item?.id) : undefined;
-      const validId = rawId && uuidRegex.test(rawId) ? rawId : undefined;
+      const frontName = rawName
+        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`]/g, "'")
+        .split(' // ')[0]
+        .replace(/\s*[\(\[].*?[\)\]]/g, '')
+        .trim();
+
+      const isAppCard =
+        typeof item === 'object' &&
+        item !== null &&
+        (Object.prototype.hasOwnProperty.call(item, 'scryfallId') ||
+          Object.prototype.hasOwnProperty.call(item, 'quantity'));
+      const rawId =
+        typeof item === 'object' && item !== null
+          ? (isAppCard ? item.scryfallId : (item.scryfallId || item.id))
+          : undefined;
+      const validId = rawId && UUID_REGEX.test(rawId) ? rawId : undefined;
 
       const existing = uniqueItems.get(clean);
       if (!existing) {
@@ -418,8 +496,7 @@ export class GamechangerService {
     let anyChanged = false;
 
     const ingestCard = (raw: any, requestedClean?: string) => {
-      if (!raw || !raw.name) return false;
-      if (raw.id === null && !raw.scryfall_id) return false;
+      if (this.isUnresolvedStub(raw)) return false;
 
       const clean = this.normalizeName(raw.name) || requestedClean || '';
       if (!clean) return false;
@@ -467,7 +544,7 @@ export class GamechangerService {
           const cardList = json.data && Array.isArray(json.data) ? json.data : [];
           for (const raw of cardList) {
             const clean = this.normalizeName(raw?.name || '');
-            if (ingestCard(raw, clean)) {
+            if (clean && ingestCard(raw, clean)) {
               resolvedInChunk.add(clean);
             }
           }
@@ -503,7 +580,7 @@ export class GamechangerService {
           batch.map(async (item) => {
             try {
               const res = await fetch(
-                `${frostpointBase}/deckbuilder/cards/search?name=${encodeURIComponent(item.rawName)}&limit=5`,
+                `${frostpointBase}/deckbuilder/cards/search?name=${encodeURIComponent(item.rawName)}&limit=25`,
                 { headers: { 'Accept': 'application/json' } }
               );
               if (res.ok) {
@@ -511,7 +588,7 @@ export class GamechangerService {
                 const rows: any[] = Array.isArray(json?.data) ? json.data : [];
                 const exact = rows.find(
                   (r) => this.normalizeName(r?.name || '') === item.clean
-                ) || rows[0];
+                );
                 if (exact) {
                   ingestCard(exact, item.clean);
                 }

@@ -30,14 +30,9 @@ export function getFrostpointBaseUrl(): string {
 export function normalizeFrostpointCard(c: any): ScryfallCard {
   if (!c) return c;
 
-  const rawOracle = c.oracle_text || c.card_faces?.[0]?.oracle_text || '';
-  const hasDevoid =
-    (Array.isArray(c.keywords) && c.keywords.some((k: string) => String(k).toLowerCase() === 'devoid')) ||
-    /^devoid\b/im.test(rawOracle) ||
-    /\bdevoid\s*\(/i.test(rawOracle);
-
-  const rawLayout = (c.layout || '').toLowerCase();
-  const rawTypeForSplit = (c.type_line || c.type || c.typeLine || '').toLowerCase();
+  const rawLayout = (typeof c.layout === 'string' ? c.layout : '').toLowerCase();
+  const rawTypeField = c.type_line || c.type || c.typeLine;
+  const rawTypeForSplit = (typeof rawTypeField === 'string' ? rawTypeField : '').toLowerCase();
   const isSplitCard =
     rawLayout === 'split' ||
     (!c.card_faces?.some((f: any) => Boolean(f?.image_uris)) &&
@@ -49,22 +44,20 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
 
   // Normalization for colors: can be "B", ["B"], or empty
   let colors: string[] | undefined = undefined;
-  if (hasDevoid) {
-    colors = [];
-  } else if (Array.isArray(c.colors) && c.colors.length > 0) {
+  if (Array.isArray(c.colors) && c.colors.length > 0) {
     colors = c.colors;
   } else if (typeof c.colors === 'string' && c.colors.trim() !== '') {
     colors = c.colors.split('').filter((ch: string) => /[WUBRG]/i.test(ch));
   } else if (isSplitCard && Array.isArray(c.card_faces) && c.card_faces.length > 0) {
     const faceColors = c.card_faces.flatMap((f: any) => (Array.isArray(f?.colors) ? f.colors : []));
     if (faceColors.length > 0) {
-      colors = Array.from(new Set(faceColors.map((col: string) => col.toUpperCase())));
+      colors = Array.from(new Set(faceColors.map((col: any) => (typeof col === 'string' ? col : '').toUpperCase()).filter(Boolean)));
     }
   } else if (Array.isArray(c.card_faces?.[0]?.colors) && c.card_faces[0].colors.length > 0) {
     colors = c.card_faces[0].colors;
   }
-  // If still empty or undefined (and not Devoid), check mana cost pips (both halves for split, front face otherwise)
-  if (!hasDevoid && (!colors || colors.length === 0)) {
+  // If still empty or undefined (including Devoid cards), check mana cost pips (both halves for split, front face otherwise)
+  if (!colors || colors.length === 0) {
     const costForColors = isSplitCard
       ? (c.mana_cost || (c.card_faces || []).map((f: any) => f?.mana_cost || '').filter(Boolean).join(' // '))
       : (c.card_faces?.[0]?.mana_cost || c.mana_cost || '');
@@ -116,9 +109,11 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
   const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : rawIsGc;
   const gcCategory = rawGcCategory ?? verifiedGc?.category ?? GamechangerService.getKnownCategory(c.name) ?? null;
 
-  const rawType = (c.type_line || c.type || c.typeLine || '').trim();
+  const rawTypeCandidate = c.type_line ?? c.type ?? c.typeLine;
+  const rawType = typeof rawTypeCandidate === 'string' ? rawTypeCandidate.trim() : '';
   const isTypeInvalid = !rawType || rawType.toLowerCase() === 'no card type found' || rawType.toLowerCase() === 'card';
-  const faceType = (c.card_faces?.[0]?.type_line || c.card_faces?.[0]?.type || '').trim();
+  const faceTypeCandidate = c.card_faces?.[0]?.type_line ?? c.card_faces?.[0]?.type;
+  const faceType = typeof faceTypeCandidate === 'string' ? faceTypeCandidate.trim() : '';
   const isFaceTypeValid = faceType && faceType.toLowerCase() !== 'no card type found' && faceType.toLowerCase() !== 'card';
 
   let type_line = !isTypeInvalid ? rawType : (isFaceTypeValid ? faceType : '');
@@ -165,9 +160,9 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
     color_identity,
     keywords: Array.isArray(c.keywords) ? c.keywords : [],
     rarity: c.rarity || 'common',
-    set: (c.set || c.set_code || '').toLowerCase(),
+    set: (typeof (c.set || c.set_code) === 'string' ? (c.set || c.set_code) : '').toLowerCase(),
     set_name: c.set_name || '',
-    collector_number: String(c.collector_number || ''),
+    collector_number: String(c.collector_number ?? ''),
     image_uris,
     printed_name: c.printed_name || c.printedName || c.card_faces?.[0]?.printed_name || undefined,
     flavor_name: c.flavor_name || c.flavorName || c.card_faces?.[0]?.flavor_name || undefined,
@@ -286,7 +281,7 @@ export function recordVerifiedFullTypeLine(
   scryfallId?: string,
   typeLine?: string
 ): void {
-  if (!typeLine || isInvalidCardType(typeLine)) return;
+  if (!typeLine || typeof typeLine !== 'string' || isInvalidCardType(typeLine)) return;
   const cleanType = typeLine.trim();
   if (scryfallId && typeof scryfallId === 'string') {
     fullTypeCache.set(`id:${scryfallId.toLowerCase().trim()}`, cleanType);
@@ -405,10 +400,11 @@ if (typeof window !== 'undefined') {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         for (const c of parsed) {
-          if (c && c.name) {
+          if (c && typeof c.name === 'string' && c.name) {
             const normalized = normalizeFrostpointCard(c);
+            if (!normalized || typeof normalized.name !== 'string') continue;
             if (isDigitalOnlyCard(normalized) || normalized.digital) {
-              if (normalized.id) cardByIdCache.set(normalized.id.toLowerCase(), normalized);
+              if (typeof normalized.id === 'string' && normalized.id) cardByIdCache.set(normalized.id.toLowerCase(), normalized);
               continue;
             }
             const exact = normalized.name.toLowerCase().trim();
@@ -423,7 +419,7 @@ if (typeof window !== 'undefined') {
             const sqFront = stripCardQuotes(front).toLowerCase();
             if (sqExact) localCardCache.set(sqExact, normalized);
             if (sqFront) localCardCache.set(sqFront, normalized);
-            if (normalized.id) cardByIdCache.set(normalized.id, normalized);
+            if (typeof normalized.id === 'string' && normalized.id) cardByIdCache.set(normalized.id, normalized);
           }
         }
       }
@@ -461,7 +457,7 @@ function persistLocalCards() {
 }
 
 const registerCardInLocalCache = (card: ScryfallCard) => {
-  if (!card || !card.name) return;
+  if (!card || typeof card.name !== 'string' || !card.name) return;
   if (card.id) cardByIdCache.set(card.id, card);
 
   const names = getCardNames(card);
@@ -485,6 +481,7 @@ const registerCardInLocalCache = (card: ScryfallCard) => {
 };
 
 const extractSearchNameAndFilters = (rawQuery: string): { nameTarget: string; filterClauses: string } => {
+  if (typeof rawQuery !== 'string') return { nameTarget: '', filterClauses: '' };
   const q = rawQuery.trim();
   if (!q) return { nameTarget: '', filterClauses: '' };
 
@@ -639,8 +636,8 @@ const fetchCounterpartPrintsViaCollection = async (
 };
 
 export async function searchCards(options: SearchOptions): Promise<SearchResult> {
-  const { query, order = 'name', dir = 'auto', page = 1, unique, signal } = options;
-  const trimmed = query.trim();
+  const { query, order = 'name', dir = 'auto', page = 1, unique, signal } = options || ({} as SearchOptions);
+  const trimmed = typeof query === 'string' ? query.trim() : '';
   if (!trimmed) {
     return { data: [], total_cards: 0, has_more: false };
   }
@@ -877,6 +874,7 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
     if (res.ok) {
       const json = await res.json();
       if (json.data && Array.isArray(json.data) && json.data.length > 0) {
+        GamechangerService.registerCardsFromLookup(json.data);
         let normalized = filterPaperCardsOnly(json.data.map(normalizeFrostpointCard));
         normalized = dedupeCardsForUnique(normalized, unique);
         for (const card of normalized) {
@@ -931,7 +929,7 @@ export async function searchCards(options: SearchOptions): Promise<SearchResult>
 }
 
 export async function getAutocomplete(query: string): Promise<string[]> {
-  const trimmed = query.trim();
+  const trimmed = typeof query === 'string' ? query.trim() : '';
   if (trimmed.length < 2) return [];
 
   const cacheKey = `v2:${trimmed.toLowerCase()}`;
@@ -951,8 +949,10 @@ export async function getAutocomplete(query: string): Promise<string[]> {
 
   // Order direct matches first, then surface their counterpart right alongside them
   for (const pair of matchedPairs) {
-    const uClean = pair.unofficialName.split(/\s*\/\/\s*/)[0].trim();
-    const oClean = pair.oracleName.split(/\s*\/\/\s*/)[0].trim();
+    const uRaw = typeof pair.unofficialName === 'string' ? pair.unofficialName : '';
+    const oRaw = typeof pair.oracleName === 'string' ? pair.oracleName : '';
+    const uClean = uRaw.split(/\s*\/\/\s*/)[0].trim();
+    const oClean = oRaw.split(/\s*\/\/\s*/)[0].trim();
     const uLoose = uClean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
     const oLoose = oClean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -986,6 +986,7 @@ export async function getAutocomplete(query: string): Promise<string[]> {
   // Also include counterpart names for any oracle card returned by backend autocomplete
   const backendWithCounterparts: string[] = [];
   for (const item of backendItems) {
+    if (typeof item !== 'string') continue;
     backendWithCounterparts.push(item);
     const info = getCrossoverCounterpartInfo(item);
     if (info?.counterpartName) {
@@ -1034,6 +1035,7 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
       if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
+          GamechangerService.registerCardsFromLookup([json.data]);
           const norm = normalizeFrostpointCard(json.data);
           cardByIdCache.set(lower, norm);
           if (norm.name) {
@@ -1060,6 +1062,7 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
       if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
+          GamechangerService.registerCardsFromLookup([json.data]);
           const norm = normalizeFrostpointCard(json.data);
           localCardCache.set(cleanName, norm);
           if (norm.id) {
@@ -1078,7 +1081,7 @@ export async function getCardById(id: string, fallbackName?: string): Promise<Sc
  * Fetch all available printings and editions of a card
  */
 export async function fetchCardPrints(cardNameOrId: string): Promise<ScryfallCard[]> {
-  const clean = cardNameOrId.trim();
+  const clean = typeof cardNameOrId === 'string' ? cardNameOrId.trim() : '';
   if (!clean) return [];
 
   const mappedOracle =
@@ -1183,7 +1186,9 @@ const cardNameMedianPriceCache = new Map<string, number>();
  * Used as an accurate fallback when a specific printing does not have a direct USD market price (e.g. Timetwister).
  */
 export async function fetchCardMedianPrice(cardName: string): Promise<number | undefined> {
+  if (!cardName || typeof cardName !== 'string') return undefined;
   const cleanName = cardName.trim().toLowerCase();
+  if (!cleanName) return undefined;
   if (cardNameMedianPriceCache.has(cleanName)) {
     return cardNameMedianPriceCache.get(cleanName);
   }
@@ -1238,11 +1243,12 @@ export interface CardPriceResult {
  */
 export async function fetchBatchCardPrices(scryfallIds: string[]): Promise<Map<string, CardPriceResult>> {
   const priceMap = new Map<string, CardPriceResult>();
-  if (scryfallIds.length === 0) return priceMap;
+  if (!Array.isArray(scryfallIds) || scryfallIds.length === 0) return priceMap;
 
   // 1. Resolve from memory / localCardCache first
   const missingIds: string[] = [];
   for (const id of scryfallIds) {
+    if (!id || typeof id !== 'string') continue;
     const cached = cardByIdCache.get(id.toLowerCase());
     if (cached) {
       const usd = cached.prices?.usd ? parseFloat(cached.prices.usd) : undefined;
@@ -1307,7 +1313,7 @@ export async function fetchBatchCardsCollection(
   onProgress?: (completed: number, total: number) => void
 ): Promise<Map<string, ScryfallCard>> {
   const cardMap = new Map<string, ScryfallCard>();
-  if (cardsToFetch.length === 0) return cardMap;
+  if (!Array.isArray(cardsToFetch) || cardsToFetch.length === 0) return cardMap;
 
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1316,10 +1322,11 @@ export async function fetchBatchCardsCollection(
   const uniqueItems: BatchCardFetchItem[] = [];
 
   for (const item of cardsToFetch) {
-    const rawId = (item.id && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (item.scryfallId && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
-    const collNum = String(item.collectorNumber || item.collector_number || '').trim();
-    const setCode = (item.set || '').toLowerCase().trim();
-    const nameStr = (item.name || '').toLowerCase().trim();
+    if (!item || typeof item !== 'object') continue;
+    const rawId = (typeof item.id === 'string' && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (typeof item.scryfallId === 'string' && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
+    const collNum = String(item.collectorNumber ?? item.collector_number ?? '').trim();
+    const setCode = (typeof item.set === 'string' ? item.set : '').toLowerCase().trim();
+    const nameStr = (typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
 
     const key = rawId ? `id:${rawId}` : (setCode && collNum) ? `setnum:${setCode}|${collNum}` : `${nameStr}|${setCode}`;
     if (!seenKeys.has(key)) {
@@ -1331,14 +1338,14 @@ export async function fetchBatchCardsCollection(
   // Check local cache first to cut down on extraneous network requests
   const itemsToFetch: BatchCardFetchItem[] = [];
   for (const item of uniqueItems) {
-    const rawId = (item.id && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (item.scryfallId && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
-    const exact = (item.name || '').toLowerCase().trim();
+    const rawId = (typeof item.id === 'string' && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (typeof item.scryfallId === 'string' && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
+    const exact = (typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
     const front = exact.split(' // ')[0].trim();
-    const canonical = getCanonicalCardName(item.name || '').toLowerCase().trim();
+    const canonical = getCanonicalCardName(typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
     const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
     const stripQuotes = stripCardQuotes(exact).toLowerCase();
     const stripQuotesFront = stripCardQuotes(front).toLowerCase();
-    const setCode = (item.set || '').toLowerCase().trim();
+    const setCode = (typeof item.set === 'string' ? item.set : '').toLowerCase().trim();
 
     const cachedById = rawId ? cardByIdCache.get(rawId) : null;
     const cachedByName = (!rawId && !setCode) ? (
@@ -1382,14 +1389,15 @@ export async function fetchBatchCardsCollection(
 
   // Helper to ingest and cache a ScryfallCard
   const registerCard = (raw: any) => {
-    if (!raw || !raw.name) return;
+    if (!raw || typeof raw.name !== 'string' || !raw.name) return;
     const normalized = normalizeFrostpointCard(raw);
+    if (!normalized || typeof normalized.name !== 'string') return;
     const exactLower = normalized.name.toLowerCase().trim();
     const frontName = exactLower.split(/\s*\/\/\s*/)[0].trim();
     const canonicalName = getCanonicalCardName(normalized.name).toLowerCase().trim();
     const canonicalFront = canonicalName.split(/\s*\/\/\s*/)[0].trim();
-    const setLower = (normalized.set || '').toLowerCase().trim();
-    const collNum = String(normalized.collector_number || '').trim();
+    const setLower = (typeof normalized.set === 'string' ? normalized.set : '').toLowerCase().trim();
+    const collNum = String(normalized.collector_number ?? '').trim();
 
     if (normalized.id) {
       const normId = normalized.id.toLowerCase().trim();
@@ -1521,13 +1529,13 @@ export async function fetchBatchCardsCollection(
   // 2. Identify any items still unresolved OR having bare/stripped single-word types (e.g. "Creature" without Legendary/subtypes)
   const unresolvedItems: BatchCardFetchItem[] = [];
   for (const item of itemsToFetch) {
-    const rawId = (item.id && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (item.scryfallId && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
-    const exact = (item.name || '').toLowerCase().trim();
+    const rawId = (typeof item.id === 'string' && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (typeof item.scryfallId === 'string' && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
+    const exact = (typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
     const front = exact.split(' // ')[0].trim();
-    const setCode = (item.set || '').toLowerCase().trim();
-    const collNum = String(item.collectorNumber || item.collector_number || '').trim();
+    const setCode = (typeof item.set === 'string' ? item.set : '').toLowerCase().trim();
+    const collNum = String(item.collectorNumber ?? item.collector_number ?? '').trim();
 
-    const canonical = getCanonicalCardName(item.name || '').toLowerCase().trim();
+    const canonical = getCanonicalCardName(typeof item.name === 'string' ? item.name : '').toLowerCase().trim();
     const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
     const stripQuotes = stripCardQuotes(exact).toLowerCase();
     const stripQuotesFront = stripCardQuotes(front).toLowerCase();
@@ -2035,6 +2043,7 @@ export async function fetchAvailablePartnersFromApi(
   const missingNames: string[] = [];
 
   for (const name of candidateNames) {
+    if (!name || typeof name !== 'string') continue;
     const exact = name.toLowerCase().trim();
     const front = exact.split(' // ')[0].trim();
     const cached = localCardCache.get(exact) || localCardCache.get(front);

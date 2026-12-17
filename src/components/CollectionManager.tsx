@@ -145,20 +145,19 @@ const MTG_CARD_TYPE_LABEL_MAP = new Map<string, { label: string; order: number; 
 );
 
 function getResolvedCollectionCardTypeLine(c: CollectionCard): string {
+  if (!c) return '';
   if (isConspiracyCardName(c.name)) {
     return 'Conspiracy';
   }
   const known = getKnownCardType(c.name);
-  const rawType = (c.type_line || c.typeLine || '').trim();
+  const rawTypeCandidate = c.type_line || c.typeLine;
+  const rawType = (typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '').trim();
   const cachedFull = getCachedFullTypeLine(c.name, c.scryfallId);
   const cachedCard =
     (c.scryfallId ? getCardFromLocalCache(c.scryfallId) : undefined) ||
     getCardFromLocalCache(c.name);
-  const cachedTypeLine = (
-    cachedCard?.card_faces?.[0]?.type_line ||
-    cachedCard?.type_line ||
-    ''
-  ).trim();
+  const cachedTypeCandidate = cachedCard?.card_faces?.[0]?.type_line || cachedCard?.type_line;
+  const cachedTypeLine = (typeof cachedTypeCandidate === 'string' ? cachedTypeCandidate : '').trim();
 
   const rawInvalid = isInvalidCardType(rawType);
   const rawBare = isBareStrippedCardType(rawType, c.name);
@@ -207,6 +206,7 @@ function getResolvedCollectionCardTypeLine(c: CollectionCard): string {
 }
 
 function getCollectionCardTypes(c: CollectionCard): string[] {
+  if (!c) return [];
   const found = new Set<string>();
   const rawType = getResolvedCollectionCardTypeLine(c).trim();
 
@@ -914,7 +914,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         map.set(key, { key, code, name, count: qty });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [binderFilteredCollection]);
 
   const excludedSetSet = useMemo(() => new Set(excludedSets), [excludedSets]);
@@ -2329,7 +2329,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       const aEx = excludedSetSet.has(a.key) || excludedSetSet.has(a.name.toLowerCase());
                       const bEx = excludedSetSet.has(b.key) || excludedSetSet.has(b.name.toLowerCase());
                       if (aEx !== bEx) return aEx ? -1 : 1;
-                      return a.name.localeCompare(b.name);
+                      return (a.name || '').localeCompare(b.name || '');
                     });
                     const unexcludedMatches = orderedEntries.filter(
                       (e) => !excludedSetSet.has(e.key) && !excludedSetSet.has(e.name.toLowerCase())
@@ -3420,7 +3420,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                         : '';
                                       const frontT = !frontRaw ? getCardFrontTypeLine(card) : '';
                                       const formatTypeTitle = (t: string) =>
-                                        t
+                                        (typeof t === 'string' ? t : '')
                                           .split(/\s*[—–]\s*/)[0]
                                           .trim()
                                           .split(/\s+/)

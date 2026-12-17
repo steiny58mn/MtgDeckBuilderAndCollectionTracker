@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, 
   Sparkles, 
@@ -114,7 +114,7 @@ export const CommanderRecommendationsModal: React.FC<CommanderRecommendationsMod
   }, [cmdr, deck.commanderColorIdentity]);
 
   const deckCardNames = useMemo(() => {
-    return new Set(deck.cards.map((c) => c.name.toLowerCase().split(' // ')[0].trim()));
+    return new Set(deck.cards.map((c) => String(c?.name || '').toLowerCase().split(' // ')[0].trim()).filter(Boolean));
   }, [deck.cards]);
 
   // Load EDHREC recommendations from Scryfall API on open

@@ -51,7 +51,8 @@ import {
   Printer,
   Scroll,
   Archive,
-  ArchiveRestore
+  ArchiveRestore,
+  MoreHorizontal
 } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 import { getCardNames, getAllCardMatchNames, getCanonicalCardName, isConspiracyCardName, getKnownCardType, normalizeCardQuotes } from '../utils/cardNameUtils';
@@ -164,7 +165,15 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const [showStats, setShowStats] = useState(false);
   const [showFormatNoticeDetails, setShowFormatNoticeDetails] = useState(false);
   const [showGamechangersDetails, setShowGamechangersDetails] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [flippedDeckCardIds, setFlippedDeckCardIds] = useState<Set<string>>(() => new Set());
+
+  const closeHeaderPopovers = useCallback(() => {
+    setShowFormatNoticeDetails(false);
+    setShowGamechangersDetails(false);
+    setShowInUseDetails(false);
+    setShowToolsMenu(false);
+  }, []);
 
   const toggleDeckCardFlip = useCallback((cardId: string) => {
     setFlippedDeckCardIds((prev) => {
@@ -183,6 +192,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const handleScroll = () => {
       setShowFormatNoticeDetails(false);
       setShowGamechangersDetails(false);
+      setShowInUseDetails(false);
+      setShowToolsMenu(false);
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
@@ -246,6 +257,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const [cardToSwap, setCardToSwap] = useState<DeckCard | null>(null);
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'owned' | 'unowned' | 'in-use'>('all');
   const [showInUseDetails, setShowInUseDetails] = useState<boolean>(false);
+
+  useEscapeKey(
+    showFormatNoticeDetails || showGamechangersDetails || showInUseDetails || showToolsMenu,
+    closeHeaderPopovers
+  );
 
   // Subscribe to all decks for cross-deck collection usage tracking
   const [allDecks, setAllDecks] = useState<Deck[]>(() => DeckService.getLocalDecks());
@@ -321,7 +337,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     updatedCards = updatedCards.map((c) => {
       if (c.category !== 'main') return c;
-      const cleanName = c.name.split(' // ')[0].trim();
+      const cleanName = String(c?.name || '').split(' // ')[0].trim();
       if (basicNames.includes(cleanName)) {
         existingFound.add(cleanName);
         const newQty = effectiveRecommended[cleanName] !== undefined ? effectiveRecommended[cleanName] : c.quantity;
@@ -329,7 +345,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       }
       return c;
     }).filter((c) => {
-      const cleanName = c.name.split(' // ')[0].trim();
+      const cleanName = String(c?.name || '').split(' // ')[0].trim();
       if (basicNames.includes(cleanName) && c.category === 'main') {
         return c.quantity > 0;
       }
@@ -371,18 +387,19 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         }
       }
     }
+    const safeTargetName = typeof cardName === 'string' ? cardName : '';
     const existing = activeDeck.cards.find(
-      (c) => c.name.toLowerCase().trim() === cardName.toLowerCase().trim() && c.category === category
+      (c) => (typeof c?.name === 'string' ? c.name : '').toLowerCase().trim() === safeTargetName.toLowerCase().trim() && c.category === category
     );
     if (existing) {
       const updated = activeDeck.cards.map((c) => (c.id === existing.id ? { ...c, quantity: c.quantity + 1 } : c));
       onUpdateDeck({ ...activeDeck, cards: updated });
     } else {
-      const isGc = GamechangerService.isKnownGamechanger(cardName);
-      const gcCategory = getCardGamechangerCategory(cardName);
+      const isGc = GamechangerService.isKnownGamechanger(safeTargetName);
+      const gcCategory = getCardGamechangerCategory(safeTargetName);
       const newCard: DeckCard = {
         id: `rec-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        scryfallId: `rec-${cardName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+        scryfallId: `rec-${safeTargetName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
         set: 'rec',
         name: cardName,
         category,
@@ -469,7 +486,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     // 1. Add gamechangers from API / database
     gamechangers.forEach((gc) => {
-      const cleanName = (gc.card.name || '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim().toLowerCase();
+      if (!gc?.card) return;
+      const cleanName = (typeof gc.card.name === 'string' ? gc.card.name : '').split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim().toLowerCase();
       itemMap.set(cleanName, {
         card: gc.card,
         isGamechanger: true,
@@ -512,7 +530,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       const priceA = (a.card.isFoil && a.card.priceUsdFoil) ? a.card.priceUsdFoil : (a.card.priceUsd || 0);
       const priceB = (b.card.isFoil && b.card.priceUsdFoil) ? b.card.priceUsdFoil : (b.card.priceUsd || 0);
       if (priceB !== priceA) return priceB - priceA;
-      return a.card.name.localeCompare(b.card.name);
+      return (typeof a?.card?.name === 'string' ? a.card.name : '').localeCompare(typeof b?.card?.name === 'string' ? b.card.name : '');
     });
 
     return list;
@@ -1378,9 +1396,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     }
 
     if (isCommanderDeck && !canHaveAnyNumberOfCopies(existingCards[idx]) && delta > 0) {
-      const cleanName = existingCards[idx].name.split(' // ')[0].trim().toLowerCase();
+      const cleanName = String(existingCards[idx]?.name || '').split(' // ')[0].trim().toLowerCase();
       const totalCopies = existingCards
-        .filter((c) => c.name.split(' // ')[0].trim().toLowerCase() === cleanName)
+        .filter((c) => String(c?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName)
         .reduce((sum, c) => sum + c.quantity, 0);
       if (totalCopies + delta > 1) {
         setPriceRefreshMessage(`In Commander format, "${existingCards[idx].name}" is limited to 1 copy across all boards.`);
@@ -1763,7 +1781,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     const currentCards = [...deck.cards];
     for (const card of preparedCards) {
       const existingIdx = currentCards.findIndex(
-        (c) => c.name.toLowerCase() === card.name.toLowerCase() && c.category === card.category
+        (c) => (typeof c?.name === 'string' ? c.name : '').toLowerCase() === (typeof card?.name === 'string' ? card.name : '').toLowerCase() && c.category === card.category
       );
       if (existingIdx >= 0) {
         currentCards[existingIdx].quantity += card.quantity;
@@ -1804,8 +1822,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       }
     }
 
+    const safeCardName = typeof cardName === 'string' ? cardName : '';
     const existing = deck.cards.find(
-      (c) => c.name.toLowerCase() === cardName.toLowerCase()
+      (c) => (typeof c?.name === 'string' ? c.name : '').toLowerCase() === safeCardName.toLowerCase()
     );
     if (existing) {
       handleUpdateCardQuantity(existing.id, 1);
@@ -1854,8 +1873,9 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       setHistoricalDeck(null);
     }
 
+    const safeCardName = typeof cardName === 'string' ? cardName : '';
     const existing = deck.cards.find(
-      (c) => c.name.toLowerCase() === cardName.toLowerCase()
+      (c) => (typeof c?.name === 'string' ? c.name : '').toLowerCase() === safeCardName.toLowerCase()
     );
     if (!existing) return;
     if (existing.quantity > 1) {
@@ -1966,8 +1986,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
   const canShowAssignCommanderButton = (c: DeckCard) => {
     if (commanderCards.some((cmdr) => cmdr.id === c.id)) return false;
-    const cleanName = c.name.split(' // ')[0].trim().toLowerCase();
-    if (commanderCards.some((cmdr) => cmdr.name.split(' // ')[0].trim().toLowerCase() === cleanName)) {
+    const cleanName = String(c?.name || '').split(' // ')[0].trim().toLowerCase();
+    if (commanderCards.some((cmdr) => String(cmdr?.name || '').split(' // ')[0].trim().toLowerCase() === cleanName)) {
       return false;
     }
     if (c.category === 'sideboard' || c.category === 'maybeboard') {
@@ -2356,24 +2376,24 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
-              {/* Top line: Navigation & Title & Commander Badge on Left, Save / Restore / Pending on Right */}
-              <div className="flex items-center justify-between gap-2.5 flex-wrap">
-                {/* Left: Title & Commander Badges */}
-                <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap min-w-0">
-                  <div 
+              {/* Row 1: Identity (Title, Colors, Commander) + Primary Meta & Save */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                {/* Left: Title, Inline Color Pips & Commander */}
+                <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                  <div
                     onClick={() => setIsEditingTitle(true)}
                     className="group flex items-center gap-1.5 cursor-pointer min-w-0"
-                    title="Click to edit name & description"
+                    title="Click to edit name, description, and MTGNexus URL"
                   >
-                    <h1 className="text-base sm:text-lg font-bold tracking-tight text-white group-hover:text-violet-400 transition-colors truncate max-w-[180px] sm:max-w-xs md:max-w-sm">
+                    <h1 className="text-base sm:text-lg font-bold tracking-tight text-white group-hover:text-violet-400 transition-colors truncate max-w-[200px] sm:max-w-xs md:max-w-sm">
                       {deck.name}
                     </h1>
                     <Pencil className="w-3 h-3 text-slate-500 group-hover:text-violet-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                   </div>
 
-                  {/* Color Identity Indicator Bar */}
+                  {/* Color Identity Pips */}
                   {deckColorIdentity.length > 0 && (
-                    <div className="flex items-center gap-1 shrink-0 bg-slate-950/80 px-2 py-1 rounded-lg border border-slate-800/80 shadow-xs" title={`Color Identity: ${deckColorIdentity.join('')}`}>
+                    <div className="flex items-center gap-1 shrink-0" title={`Color Identity: ${deckColorIdentity.join('')}`}>
                       {deckColorIdentity.map((color) => {
                         let bgClass = 'bg-slate-700 text-slate-200 border-slate-600';
                         switch (color) {
@@ -2397,62 +2417,136 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                     </div>
                   )}
 
-                  {/* Commander Badges to the right of the Deck Title */}
+                  {/* Commander Link(s) */}
                   {isCommanderDeck && commanderCards.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
                       {commanderCards.map((cmdr, cIdx) => (
-                        <div
+                        <button
                           key={cmdr.id}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-950/90 border border-fuchsia-500/40 text-xs shadow-xs"
+                          type="button"
+                          onClick={() => onSelectCard(toScryfallCard(cmdr))}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-950/60 hover:bg-slate-950 border border-fuchsia-500/25 hover:border-fuchsia-400/50 text-xs transition-colors cursor-pointer"
+                          title={`${cIdx === 0 ? 'Commander' : 'Partner'}: ${cmdr.name}`}
                         >
-                          <span className="text-[10px] font-semibold text-fuchsia-400">
-                            {cIdx === 0 ? '👑 Commander' : '👑 Partner'}
-                          </span>
-                          <span
-                            onClick={() => onSelectCard(toScryfallCard(cmdr))}
-                            className="font-bold text-white hover:text-fuchsia-300 cursor-pointer truncate max-w-[150px] sm:max-w-[200px]"
-                            title={cmdr.name}
-                          >
+                          <Crown className="w-3 h-3 text-fuchsia-400 shrink-0" />
+                          <span className="font-semibold text-slate-100 hover:text-fuchsia-300 truncate max-w-[150px] sm:max-w-[200px]">
                             {cmdr.name}
                           </span>
                           {cmdr.mana_cost && (
-                            <div className="shrink-0 scale-85">
+                            <span className="shrink-0 scale-85">
                               <ManaCostBadge manaCost={cmdr.mana_cost} size="sm" />
-                            </div>
+                            </span>
                           )}
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}
                 </div>
 
-                {/* Right: Save / Restore Version / Pending Changes Button - always on the top line */}
-                <div className="flex items-center gap-2 shrink-0 ml-auto">
+                {/* Right: Version, Format, Pending Changes, Save */}
+                <div className="flex items-center gap-2 shrink-0 ml-auto flex-wrap">
+                  {/* Condensed Historical Version / Iteration Dropdown */}
+                  <div
+                    className={`relative flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors border cursor-pointer whitespace-nowrap ${
+                      isHistoricalView
+                        ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
+                        : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                    title="Click to select historical iteration snapshot"
+                  >
+                    <Clock className={`w-3.5 h-3.5 shrink-0 pointer-events-none ${isHistoricalView ? 'text-amber-400' : 'text-slate-400'}`} />
+                    <span className="font-semibold text-xs pointer-events-none select-none tabular-nums">
+                      {isHistoricalView && selectedHistoryItem ? (
+                        (() => {
+                          const hIdx = historyList.findIndex(h => (h.id || h.historyId) === selectedHistoryId || h.historyId === selectedHistoryId);
+                          const vNum = hIdx !== -1 ? historyList.length - hIdx : '';
+                          return `v#${vNum}`;
+                        })()
+                      ) : (
+                        'Live'
+                      )}
+                    </span>
+                    <ChevronDown className="w-3 h-3 text-slate-500 shrink-0 pointer-events-none" />
+
+                    <select
+                      value={selectedHistoryId}
+                      onChange={(e) => setSelectedHistoryId(e.target.value)}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer text-slate-900"
+                      title="Select historical iteration to view"
+                    >
+                      <option value="current" className="bg-slate-900 text-slate-200 py-1">
+                        Current Version ({currentDeckCardCount} cards) {historyList.length === 0 ? '(No History)' : '(Live Draft)'}{currentVersionChangeIndicator ? ` • ${currentVersionChangeIndicator}` : ''}
+                      </option>
+                      {historyList.map((item, idx) => {
+                        const hId = item.id || item.historyId;
+                        return (
+                          <option key={hId || idx} value={hId} className="bg-slate-900 text-slate-200 py-1">
+                            {formatIterationLabel(item, idx)}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {isHistoricalView && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteHistoricalIteration(selectedHistoryId);
+                        }}
+                        className="relative z-10 p-0.5 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0 ml-0.5"
+                        title="Delete this historical iteration"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Format Dropdown */}
+                  <select
+                    value={deck.format}
+                    onChange={(e) => {
+                      const newFormat = e.target.value as MTGFormat;
+                      setFormat(newFormat);
+                      onUpdateDeck({ ...deck, format: newFormat, updatedAt: Date.now() });
+                      setHasUnsavedChanges(true);
+                    }}
+                    className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 capitalize font-semibold outline-none cursor-pointer focus:border-violet-500/50 hover:border-slate-700"
+                    title="Deck format"
+                  >
+                    <option value="commander">Commander / EDH</option>
+                    <option value="standard">Standard</option>
+                    <option value="modern">Modern</option>
+                    <option value="pioneer">Pioneer</option>
+                    <option value="legacy">Legacy</option>
+                    <option value="vintage">Vintage</option>
+                    <option value="pauper">Pauper</option>
+                    <option value="casual">Casual</option>
+                  </select>
+
                   {!isHistoricalView && (pendingChanges.added.length > 0 || pendingChanges.deleted.length > 0) && (
                     <button
                       type="button"
                       onClick={() => setShowPendingChangesModal(true)}
-                      className="inline-flex items-center gap-2 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 shadow-md shadow-amber-950/40 active:scale-98 transition-all cursor-pointer animate-pulse-subtle"
-                      title="View pending unsaved additions and deletions in modal"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                      title="View pending unsaved additions and deletions"
                     >
-                      <span className="flex h-2 w-2 relative shrink-0">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-                      </span>
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
                       <span>Pending</span>
-                      <span className="px-1.5 py-0.5 rounded-full bg-amber-950/80 border border-amber-500/30 text-amber-300 text-[10px] sm:text-xs font-mono font-bold">
+                      <span className="font-mono text-[11px] tabular-nums text-amber-200">
                         {pendingChanges.added.length > 0 && `+${pendingChanges.added.reduce((sum, i) => sum + i.diffQuantity, 0)}`}
                         {pendingChanges.added.length > 0 && pendingChanges.deleted.length > 0 && ' '}
                         {pendingChanges.deleted.length > 0 && `-${pendingChanges.deleted.reduce((sum, i) => sum + i.diffQuantity, 0)}`}
                       </span>
                     </button>
                   )}
+
                   {isHistoricalView ? (
                     <button
                       type="button"
                       onClick={handleRestoreHistoricalIteration}
                       disabled={isSaving}
-                      className="inline-flex items-center gap-2 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-md shadow-amber-600/30 active:scale-98 transition-all cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-md shadow-amber-600/30 active:scale-98 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                       title="Restore this historical version as your active deck"
                     >
                       {isSaving ? (
@@ -2467,140 +2561,22 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                       type="button"
                       onClick={() => handleSave()}
                       disabled={isSaving}
-                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer disabled:opacity-50 shrink-0 shadow-md active:scale-98 ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap active:scale-98 ${
                         hasUnsavedChanges
-                          ? 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white ring-2 ring-violet-400/80 shadow-indigo-500/30 animate-pulse-subtle'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 hover:border-slate-600'
+                          ? 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-md shadow-indigo-500/25 ring-1 ring-violet-400/70'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700'
                       }`}
                       title={hasUnsavedChanges ? 'Save changes to API (Ctrl+S)' : 'Deck saved (Ctrl+S)'}
                     >
                       {isSaving ? (
                         <Loader2 className="w-4 h-4 animate-spin text-white" />
                       ) : (
-                        <Save className={`w-4 h-4 ${hasUnsavedChanges ? 'text-amber-300' : 'text-slate-400'}`} />
+                        <Save className={`w-3.5 h-3.5 ${hasUnsavedChanges ? 'text-amber-300' : 'text-slate-400'}`} />
                       )}
                       <span>{isSaving ? 'Saving...' : hasUnsavedChanges ? 'Save *' : 'Save'}</span>
                     </button>
                   )}
                 </div>
-              </div>
-
-              {/* Action Buttons: Hand, Compare, Export, Import, Curve & Stats, Recs, Game Summary */}
-              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setShowHandSimulator(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-500/20 text-slate-300 hover:text-indigo-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Simulate opening 7-card hand and mulligans"
-                >
-                  <Play className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Hand</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCompareModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Compare deck iterations via /mtgtools/comparefiles"
-                >
-                  <GitCompare className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>{isHistoricalView ? 'Compare with Live' : 'Compare'}</span>
-                  {!isHistoricalView && (pendingChanges.added.length > 0 || pendingChanges.deleted.length > 0) && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/80 border border-cyan-500/40 text-cyan-300">
-                      {pendingChanges.added.length > 0 && (
-                        <span className="text-emerald-400">+{pendingChanges.added.reduce((s, i) => s + i.diffQuantity, 0)}</span>
-                      )}
-                      {pendingChanges.deleted.length > 0 && (
-                        <span className="text-rose-400">-{pendingChanges.deleted.reduce((s, i) => s + i.diffQuantity, 0)}</span>
-                      )}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportModalInitialTab('export');
-                    setShowExportModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-500/20 text-slate-300 hover:text-indigo-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Export deck to BBCode, TappedOut, Moxfield, MTGO, Excel, etc."
-                >
-                  <Share2 className="w-3.5 h-3.5 text-violet-400" />
-                  <span>Export</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportModalInitialTab('import');
-                    setShowExportModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-fuchsia-500/20 text-slate-300 hover:text-fuchsia-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Import a decklist to overwrite this deck (saving off the current one first)"
-                >
-                  <Upload className="w-3.5 h-3.5 text-fuchsia-400" />
-                  <span>Import</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowStatsModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-violet-500/20 text-slate-300 hover:text-violet-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="View Deck Statistics, Mana Curve, and Land Balance"
-                >
-                  <BarChart2 className="w-3.5 h-3.5 text-violet-400" />
-                  <span>Curve & Stats</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowRecommendationsModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Browse recommended Commander staples and synergy cards"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Recs</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowGameSummaryModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
-                  title="Generate Game Summary BBCode (BBCodeType 3 via /mtgtools/getbbcode)"
-                >
-                  <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Game Summary</span>
-                </button>
-
-                {!isHistoricalView && onToggleArchiveDeck && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleArchiveDeck(deck, !deck.isArchived)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      deck.isArchived
-                        ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40'
-                        : 'bg-slate-800 hover:bg-amber-500/15 text-slate-300 hover:text-amber-200'
-                    }`}
-                    title={
-                      deck.isArchived
-                        ? 'Unarchive deck — restore to active decks and include in in-use card counts'
-                        : 'Archive deck — keep accessible without counting its cards as in use'
-                    }
-                  >
-                    {deck.isArchived ? (
-                      <>
-                        <ArchiveRestore className="w-3.5 h-3.5 text-amber-300" />
-                        <span>Unarchive</span>
-                      </>
-                    ) : (
-                      <>
-                        <Archive className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Archive</span>
-                      </>
-                    )}
-                  </button>
-                )}
               </div>
 
               {deck.isArchived && !isHistoricalView && (
@@ -2623,544 +2599,678 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   )}
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Bottom Row: Badges, MTGNexus URL, Notice Dropdown on Left; Condensed Iteration & Format on Right */}
-          {!isEditingTitle && (
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-800/80 flex-wrap">
-              {/* Left Side: Badges + MTGNexus URL + Notice Dropdown */}
-              <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-800/50 text-xs font-bold text-emerald-400" title="Total deck market value">
-                  ${(Number(stats.totalPriceUsd) || 0).toFixed(2)}
-                </span>
-
-                {/* Total Cards Count Badge (shows the cards in the list) */}
-                <button
-                  type="button"
-                  onClick={() => setOwnershipFilter('all')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs ${
-                    ownershipFilter === 'all'
-                      ? 'bg-slate-800/90 border-slate-700 text-white ring-1 ring-slate-600/40'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                  }`}
-                  title={`Mainboard cards: ${stats.mainboardCount}. Click to show all cards in list.`}
-                >
-                  <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>Cards:</span>
-                  <span className="font-mono font-bold text-white">{stats.mainboardCount}</span>
-                </button>
-
-                {/* Collection Binder Selector for Ownership Check */}
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900/80 text-xs text-slate-300 shadow-xs">
-                  <Layers className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider hidden sm:inline">
-                    Binder:
+              {/* Row 2: Unboxed Inline Deck Summary (Left) + Compact Alerts & Tool Menus (Right) */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-800/80">
+                {/* Left: Clean Inline Typographic Metrics & Quick Filters */}
+                <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-xs text-slate-400">
+                  <span
+                    className="font-mono font-bold text-emerald-400 tabular-nums"
+                    title="Total deck market value"
+                  >
+                    ${(Number(stats.totalPriceUsd) || 0).toFixed(2)}
                   </span>
-                  <select
-                    value={activeDeck.binderId || 'all'}
-                    onChange={async (e) => {
-                      const targetBinderId = e.target.value;
-                      const updatedDeck = { ...activeDeck, binderId: targetBinderId, updatedAt: Date.now() };
-                      await onUpdateDeck(updatedDeck);
-                      const binderObj = binders.find((b) => b.id === targetBinderId);
-                      const binderLabel = targetBinderId === 'all' ? 'All Binders' : (binderObj?.name || 'Selected Binder');
-                      setNexusSyncToast(`Checking deck ownership against ${binderLabel}`);
-                      setTimeout(() => setNexusSyncToast(null), 3000);
-                    }}
-                    className="bg-transparent text-white font-bold text-xs focus:outline-none cursor-pointer"
-                    title="Choose which Collection Binder to look at to determine owned vs missing cards for this deck"
-                  >
-                    <option value="all" className="bg-slate-900 text-white">🌐 All Binders (Collection)</option>
-                    {binders.map((b) => (
-                      <option key={b.id} value={b.id} className="bg-slate-900 text-white">
-                        📁 {b.name} ({b.cards?.length || 0} cards)
-                      </option>
-                    ))}
-                  </select>
 
-                  {/* Open Binder in New Tab */}
-                  <a
-                    href={
-                      activeDeck.binderId && activeDeck.binderId !== 'all'
-                        ? `?binder=${encodeURIComponent(activeDeck.binderId)}`
-                        : '?tab=collection'
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-1 rounded text-slate-400 hover:text-emerald-400 hover:bg-slate-800 transition-colors inline-flex items-center justify-center cursor-pointer"
-                    title={
-                      activeDeck.binderId && activeDeck.binderId !== 'all'
-                        ? `Open "${binders.find((b) => b.id === activeDeck.binderId)?.name || 'Binder'}" in a new tab`
-                        : 'Open Collection Binders in a new tab'
-                    }
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                  <span className="text-slate-700 select-none" aria-hidden="true">·</span>
 
-                {/* Binder Physical Checklist Trigger Button */}
-                <button
-                  type="button"
-                  onClick={() => setShowBinderChecklistModal(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900/80 hover:bg-slate-800 hover:border-emerald-500/50 text-slate-300 hover:text-emerald-300 text-xs font-semibold shadow-xs transition-all cursor-pointer"
-                  title="Open Binder Physical Checklist & Cross-Reference to verify cards against physical collection and see which cards are in decks"
-                >
-                  <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="hidden md:inline">Checklist</span>
-                </button>
-
-                {/* Print Physical Checklist Quick Action with 1, 2, 3 Column selector */}
-                <ChecklistPrintButtonGroup
-                  onPrint={handlePrintDeckChecklist}
-                  size="compact"
-                />
-
-                {/* Owned Percentage Badge */}
-                <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-all shadow-xs ${
-                    deckCompletion.pct === 100
-                      ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-300'
-                      : 'bg-sky-950/90 border-sky-500/80 text-sky-300'
-                  }`}
-                  title={`${deckCompletion.owned} of ${deckCompletion.total} cards owned in ${
-                    activeDeck.binderId && activeDeck.binderId !== 'all'
-                      ? binders.find((b) => b.id === activeDeck.binderId)?.name || 'Binder'
-                      : 'Entire Collection'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>Owned:</span>
-                  <span className="font-mono font-extrabold">{deckCompletion.pct}%</span>
-                </div>
-
-                {/* Missing Cards Badge (filters cards down to what is missing) */}
-                <button
-                  type="button"
-                  onClick={() => setOwnershipFilter((prev) => (prev === 'unowned' ? 'all' : 'unowned'))}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs ${
-                    ownershipFilter === 'unowned'
-                      ? 'bg-amber-950/90 border-amber-500/80 text-amber-300 ring-1 ring-amber-500/40'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:text-amber-300 hover:border-amber-800/60'
-                  }`}
-                  title={
-                    ownershipFilter === 'unowned'
-                      ? `Showing only missing cards (${missingCount} missing · est. $${(Number(ownershipStats.missingPrice) || 0).toFixed(2)}). Click to show all cards.`
-                      : `Click to filter and show only missing cards (${missingCount} missing from collection).`
-                  }
-                >
-                  <AlertCircle className={`w-3.5 h-3.5 shrink-0 ${ownershipFilter === 'unowned' ? 'text-amber-400' : 'text-amber-500/80'}`} />
-                  <span>Missing:</span>
-                  <span className="font-mono font-bold">{missingCount}</span>
-                </button>
-
-                {/* In Use / Overcommitted Across Decks Badge */}
-                <div className="relative z-30">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (overcommittedCards.length > 0) {
-                        setShowInUseDetails(!showInUseDetails);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs ${
-                      ownershipFilter === 'in-use'
-                        ? 'bg-amber-950/90 border-amber-500/80 text-amber-300 ring-1 ring-amber-500/40'
-                        : overcommittedCards.length > 0
-                        ? 'bg-amber-950/40 border-amber-700/60 text-amber-300 hover:text-amber-200 hover:border-amber-500/70'
-                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    onClick={() => setOwnershipFilter('all')}
+                    className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      ownershipFilter === 'all'
+                        ? 'text-slate-200 font-semibold'
+                        : 'text-slate-400 hover:text-white'
                     }`}
-                    title={
-                      overcommittedCards.length > 0
-                        ? `${overcommittedCards.length} cards in this deck have all collection copies in use across your decks. Click for details or to filter.`
-                        : 'All cards in this deck have sufficient collection copies across all decks.'
-                    }
+                    title={`Mainboard cards: ${stats.mainboardCount}. Click to show all cards in list.`}
                   >
-                    <Boxes className={`w-3.5 h-3.5 shrink-0 ${overcommittedCards.length > 0 ? 'text-amber-400' : 'text-slate-500'}`} />
-                    <span>In Use:</span>
-                    <span className="font-mono font-bold">{overcommittedCards.length}</span>
-                    {overcommittedCards.length > 0 && (
-                      <ChevronDown className={`w-3 h-3 transition-transform ${showInUseDetails ? 'rotate-180' : ''}`} />
-                    )}
+                    <span className="font-mono font-bold text-white tabular-nums">{stats.mainboardCount}</span>
+                    <span>cards</span>
                   </button>
 
-                  {showInUseDetails && overcommittedCards.length > 0 && (
+                  <span className="text-slate-700 select-none" aria-hidden="true">·</span>
+
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title={`${deckCompletion.owned} of ${deckCompletion.total} cards owned in ${
+                      activeDeck.binderId && activeDeck.binderId !== 'all'
+                        ? binders.find((b) => b.id === activeDeck.binderId)?.name || 'Binder'
+                        : 'Entire Collection'
+                    }`}
+                  >
+                    <span className={`font-mono font-bold tabular-nums ${deckCompletion.pct === 100 ? 'text-emerald-400' : 'text-sky-300'}`}>
+                      {deckCompletion.pct}%
+                    </span>
+                    <span>owned</span>
+                  </span>
+
+                  <span className="text-slate-700 select-none" aria-hidden="true">·</span>
+
+                  <button
+                    type="button"
+                    onClick={() => setOwnershipFilter((prev) => (prev === 'unowned' ? 'all' : 'unowned'))}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+                      ownershipFilter === 'unowned'
+                        ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                        : missingCount > 0
+                        ? 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/70'
+                        : 'text-slate-500 hover:text-slate-300'
+                    }`}
+                    title={
+                      ownershipFilter === 'unowned'
+                        ? `Showing only missing cards (${missingCount} missing · est. $${(Number(ownershipStats.missingPrice) || 0).toFixed(2)}). Click to show all cards.`
+                        : `Click to filter and show only missing cards (${missingCount} missing from collection).`
+                    }
+                  >
+                    <span>Missing</span>
+                    <span className={`font-mono font-bold tabular-nums ${missingCount > 0 ? 'text-amber-300' : 'text-slate-400'}`}>
+                      {missingCount}
+                    </span>
+                  </button>
+
+                  {(overcommittedCards.length > 0 || ownershipFilter === 'in-use') && (
                     <>
-                      <div
-                        className="fixed inset-0 z-40 bg-transparent"
-                        onClick={() => setShowInUseDetails(false)}
-                      />
-                      <div className="absolute left-0 mt-2 w-80 sm:w-96 rounded-2xl bg-slate-900 border border-amber-500/50 shadow-2xl z-50 p-3 max-h-[360px] overflow-y-auto animate-in fade-in zoom-in-95 duration-100">
-                        <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                            <Boxes className="w-4 h-4 text-amber-400" />
-                            <span>Copies In Use Across Decks ({overcommittedCards.length})</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOwnershipFilter((prev) => (prev === 'in-use' ? 'all' : 'in-use'));
-                              setShowInUseDetails(false);
-                            }}
-                            className="text-[10px] font-bold text-amber-400 hover:underline cursor-pointer"
-                          >
-                            {ownershipFilter === 'in-use' ? 'Show All Cards' : 'Filter Deck'}
-                          </button>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mb-2 leading-relaxed">
-                          These cards are in your collection, but the total copies required across all your decks exceeds what you own in your binder. An extra copy may need to be acquired.
-                        </p>
-                        <div className="space-y-1.5">
-                          {overcommittedCards.map((item) => (
+                      <span className="text-slate-700 select-none" aria-hidden="true">·</span>
+                      <div className="relative z-30">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !showInUseDetails;
+                            closeHeaderPopovers();
+                            if (overcommittedCards.length > 0) {
+                              setShowInUseDetails(next);
+                            } else {
+                              setOwnershipFilter('all');
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+                            ownershipFilter === 'in-use' || showInUseDetails
+                              ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                              : 'text-amber-300/90 hover:text-amber-200 hover:bg-slate-800/70'
+                          }`}
+                          title={`${overcommittedCards.length} cards in this deck have all collection copies in use across your decks. Click for details or to filter.`}
+                        >
+                          <Boxes className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>In Use</span>
+                          <span className="font-mono font-bold tabular-nums">{overcommittedCards.length}</span>
+                          {overcommittedCards.length > 0 && (
+                            <ChevronDown className={`w-3 h-3 transition-transform ${showInUseDetails ? 'rotate-180' : ''}`} />
+                          )}
+                        </button>
+
+                        {showInUseDetails && overcommittedCards.length > 0 && (
+                          <>
                             <div
-                              key={item.cleanName}
-                              className="p-2 rounded-xl bg-slate-950/70 border border-slate-800/90 text-xs"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                {(() => {
-                                  const names = getCardNames(item.card);
-                                  return (
-                                    <div className="min-w-0">
-                                      <span className="font-bold text-slate-200 truncate block">
-                                        {names.actualName}
+                              className="fixed inset-0 z-40 bg-transparent"
+                              onClick={() => setShowInUseDetails(false)}
+                            />
+                            <div className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:left-0 sm:right-auto sm:w-96 sm:max-w-[calc(100vw-2rem)] mt-2 rounded-2xl bg-slate-900 border border-amber-500/50 shadow-2xl z-50 p-3 max-h-[360px] overflow-y-auto animate-in fade-in zoom-in-95 duration-100">
+                              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
+                                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                                  <Boxes className="w-4 h-4 text-amber-400" />
+                                  <span>Copies In Use Across Decks ({overcommittedCards.length})</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOwnershipFilter((prev) => (prev === 'in-use' ? 'all' : 'in-use'));
+                                    setShowInUseDetails(false);
+                                  }}
+                                  className="text-[10px] font-bold text-amber-400 hover:underline cursor-pointer"
+                                >
+                                  {ownershipFilter === 'in-use' ? 'Show All Cards' : 'Filter Deck'}
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mb-2 leading-relaxed">
+                                These cards are in your collection, but the total copies required across all your decks exceeds what you own in your binder. An extra copy may need to be acquired.
+                              </p>
+                              <div className="space-y-1.5">
+                                {overcommittedCards.map((item) => (
+                                  <div
+                                    key={item.cleanName}
+                                    className="p-2 rounded-xl bg-slate-950/70 border border-slate-800/90 text-xs"
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      {(() => {
+                                        const names = getCardNames(item.card);
+                                        return (
+                                          <div className="min-w-0">
+                                            <span className="font-bold text-slate-200 truncate block">
+                                              {names.actualName}
+                                            </span>
+                                            {names.hasAlternateName && names.subtitle && (
+                                              <span className="text-[10px] text-slate-400 italic truncate block">
+                                                {names.subtitle}
+                                              </span>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
+                                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-300 shrink-0">
+                                        +{item.deficit} needed
                                       </span>
-                                      {names.hasAlternateName && names.subtitle && (
-                                        <span className="text-[10px] text-slate-400 italic truncate block">
-                                          {names.subtitle}
-                                        </span>
-                                      )}
                                     </div>
-                                  );
-                                })()}
-                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-300 shrink-0">
-                                  +{item.deficit} needed
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 font-mono">
-                                <span>Owned in binder: <strong className="text-emerald-400">{item.ownedInCollection}</strong></span>
-                                <span>Used across decks: <strong className="text-amber-300">{item.totalUsedAcrossDecks}</strong></span>
-                              </div>
-                              <div className="mt-1 text-[10px] text-slate-500 truncate" title={item.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ')}>
-                                Used in: {item.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ')}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Watchlist Dropdown Badge (Encompassing Gamechangers & Banned Cards) */}
-                <div className="relative z-30">
-                  <button
-                    type="button"
-                    onClick={() => setShowGamechangersDetails(!showGamechangersDetails)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer shadow-xs border ${
-                      watchlistBannedCount > 0
-                        ? 'bg-rose-950/90 border-rose-500/70 text-rose-300 hover:bg-rose-900/80 ring-1 ring-rose-500/30'
-                        : watchlistItems.length > 0
-                        ? 'bg-amber-950/90 border-amber-500/70 text-amber-300 hover:bg-amber-900/80 ring-1 ring-amber-500/30'
-                        : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200'
-                    }`}
-                    title={
-                      watchlistItems.length > 0
-                        ? `Click to view ${watchlistItems.length} Watchlist cards (${watchlistGamechangerCount} Gamechangers, ${watchlistBannedCount} Banned)`
-                        : 'Click to view Watchlist (0 Gamechangers or Banned cards detected)'
-                    }
-                  >
-                    {watchlistBannedCount > 0 ? (
-                      <Ban className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-                    ) : (
-                      <Zap className={`w-3.5 h-3.5 shrink-0 ${watchlistItems.length > 0 ? 'text-amber-400 fill-amber-400' : 'text-slate-500'}`} />
-                    )}
-                    <span>Watchlist ({watchlistItems.length})</span>
-                    <ChevronDown className={`w-3 h-3 transition-transform ${showGamechangersDetails ? 'rotate-180' : ''}`} />
-                  </button>
-
-                  {showGamechangersDetails && (
-                    <>
-                      <div
-                        className="fixed inset-0 z-20 bg-transparent cursor-default"
-                        onClick={() => setShowGamechangersDetails(false)}
-                      />
-                      <div 
-                        className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:left-0 sm:right-auto sm:w-96 sm:max-w-[calc(100vw-2rem)] mt-2 z-50 p-3.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl ring-1 ring-slate-600/30 text-xs space-y-2.5 animate-in fade-in zoom-in-95 duration-150 max-h-[80vh] overflow-y-auto"
-                      >
-                        <div className="font-semibold text-slate-200 flex items-center justify-between text-xs pb-1.5 border-b border-slate-800">
-                          <span className="flex items-center gap-1.5 font-bold">
-                            {watchlistBannedCount > 0 ? (
-                              <Ban className="w-4 h-4 text-rose-400 shrink-0" />
-                            ) : (
-                              <Zap className="w-4 h-4 text-amber-400 shrink-0 fill-amber-400" />
-                            )}
-                            <span>Deck Watchlist ({watchlistItems.length} Flagged, {totalWatchlistCards} Cards):</span>
-                          </span>
-                          <button 
-                            type="button"
-                            onClick={() => setShowGamechangersDetails(false)}
-                            className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
-                            title="Close"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        {/* Breakdown summary pills */}
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/30 text-amber-300 font-semibold flex items-center gap-1">
-                            <Zap className="w-3 h-3 text-amber-400" /> {watchlistGamechangerCount} Gamechangers
-                          </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-rose-950/60 border border-rose-500/30 text-rose-300 font-semibold flex items-center gap-1">
-                            <Ban className="w-3 h-3 text-rose-400" /> {watchlistBannedCount} Banned ({activeDeck.format || 'Commander'})
-                          </span>
-                        </div>
-
-                        {watchlistItems.length === 0 ? (
-                          <div className="p-4 text-center bg-slate-950/70 rounded-lg border border-slate-800 text-slate-400 space-y-1.5">
-                            <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-400">
-                              <Sparkles className="w-4 h-4 text-emerald-400" />
-                              <span>No Flagged Cards</span>
-                            </div>
-                            <p className="text-[11px] text-slate-400 leading-relaxed max-w-xs mx-auto">
-                              This deck contains no banned cards or notorious high-salt gamechangers. Well-suited for casual play and pods!
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {watchlistItems.map((item, i) => (
-                              <div
-                                key={i}
-                                onClick={() => {
-                                  if (onSelectCard && item.card) {
-                                    onSelectCard(item.card as any);
-                                  }
-                                  setShowGamechangersDetails(false);
-                                }}
-                                className={`flex items-center justify-between p-2 rounded-lg bg-slate-950/70 border cursor-pointer transition-colors group ${
-                                  item.isBanned
-                                    ? 'border-rose-900/60 hover:border-rose-500/50'
-                                    : 'border-slate-800 hover:border-amber-500/50'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  {item.card.imageUrl && (
-                                    <img src={item.card.imageUrl} alt="" className="w-7 h-9 object-cover rounded shadow-xs shrink-0" />
-                                  )}
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className={`font-bold truncate transition-colors ${item.isBanned ? 'text-rose-200 group-hover:text-rose-300' : 'text-slate-200 group-hover:text-amber-300'}`}>
-                                        {item.card.name}
-                                      </span>
-                                      {item.isGamechanger && item.categoryMeta && (
-                                        <span
-                                          className={`shrink-0 text-[9px] uppercase tracking-wide font-extrabold rounded-full px-2 py-0.5 border ${item.categoryMeta.badgeBg} ${item.categoryMeta.badgeBorder} ${item.categoryMeta.badgeText}`}
-                                          title={item.categoryMeta.impactReason}
-                                        >
-                                          {item.categoryMeta.label}
-                                        </span>
-                                      )}
+                                    <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 font-mono">
+                                      <span>Owned in binder: <strong className="text-emerald-400">{item.ownedInCollection}</strong></span>
+                                      <span>Used across decks: <strong className="text-amber-300">{item.totalUsedAcrossDecks}</strong></span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                                      {item.isBanned && (
-                                        <span className="text-[9px] uppercase tracking-wide font-extrabold text-rose-300 bg-rose-950/90 border border-rose-500/40 rounded px-1.5 py-0.2 flex items-center gap-1">
-                                          <Ban className="w-2.5 h-2.5 text-rose-400" />
-                                          <span>Banned ({activeDeck.format || 'Commander'})</span>
-                                        </span>
-                                      )}
-                                      {item.isGamechanger && (
-                                        <span className="text-[9px] uppercase tracking-wide font-extrabold text-amber-300 bg-amber-950/90 border border-amber-500/40 rounded px-1.5 py-0.2 flex items-center gap-1">
-                                          <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                                          <span>Gamechanger</span>
-                                        </span>
-                                      )}
+                                    <div className="mt-1 text-[10px] text-slate-500 truncate" title={item.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ')}>
+                                      Used in: {item.decks.map((d) => abbreviateDeckName(d.deckName)).join(', ')}
                                     </div>
                                   </div>
-                                </div>
-                                <span className="text-[11px] font-mono font-bold text-slate-400 shrink-0 ml-2">
-                                  ×{item.quantity}
-                                </span>
+                                ))}
                               </div>
-                            ))}
-                          </div>
+                            </div>
+                          </>
                         )}
                       </div>
                     </>
                   )}
                 </div>
 
-                {/* Notice Dropdown right next to Gamechangers */}
-                {stats.illegalCards.length > 0 && (
-                  <div className="relative shrink-0 z-30">
+                {/* Right: Key Alerts, Quick Actions & Consolidated Menus */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {/* Watchlist Dropdown */}
+                  <div className="relative z-30">
                     <button
                       type="button"
-                      onClick={() => setShowFormatNoticeDetails(!showFormatNoticeDetails)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-fuchsia-950/90 border border-fuchsia-600/70 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-900/80 transition-colors cursor-pointer shadow-xs"
-                      title="Click to view format legality notices"
+                      onClick={() => {
+                        const next = !showGamechangersDetails;
+                        closeHeaderPopovers();
+                        setShowGamechangersDetails(next);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap border ${
+                        watchlistBannedCount > 0
+                          ? 'bg-rose-950/70 border-rose-500/60 text-rose-300 hover:bg-rose-900/70'
+                          : watchlistItems.length > 0
+                          ? 'bg-amber-950/60 border-amber-500/50 text-amber-300 hover:bg-amber-900/60'
+                          : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                      title={
+                        watchlistItems.length > 0
+                          ? `Click to view ${watchlistItems.length} Watchlist cards (${watchlistGamechangerCount} Gamechangers, ${watchlistBannedCount} Banned)`
+                          : 'Click to view Watchlist (0 Gamechangers or Banned cards detected)'
+                      }
                     >
-                      <AlertTriangle className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                      <span>Notice ({stats.illegalCards.length})</span>
-                      <ChevronDown className={`w-3 h-3 transition-transform ${showFormatNoticeDetails ? 'rotate-180' : ''}`} />
+                      {watchlistBannedCount > 0 ? (
+                        <Ban className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                      ) : (
+                        <Zap className={`w-3.5 h-3.5 shrink-0 ${watchlistItems.length > 0 ? 'text-amber-400 fill-amber-400' : 'text-slate-500'}`} />
+                      )}
+                      <span>Watchlist ({watchlistItems.length})</span>
+                      <ChevronDown className={`w-3 h-3 transition-transform ${showGamechangersDetails ? 'rotate-180' : ''}`} />
                     </button>
 
-                    {showFormatNoticeDetails && (
+                    {showGamechangersDetails && (
                       <>
-                        {/* Transparent click-away backdrop */}
                         <div
-                          className="fixed inset-0 z-20 bg-transparent cursor-default"
-                          onClick={() => setShowFormatNoticeDetails(false)}
+                          className="fixed inset-0 z-40 bg-transparent cursor-default"
+                          onClick={() => setShowGamechangersDetails(false)}
                         />
-                        <div 
-                          className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:left-0 sm:right-auto sm:w-96 sm:max-w-[calc(100vw-2rem)] mt-2 z-50 p-3.5 rounded-xl bg-slate-900 border border-fuchsia-600 shadow-2xl ring-1 ring-fuchsia-500/30 text-xs space-y-2 animate-in fade-in zoom-in-95 duration-150 max-h-[80vh] overflow-y-auto"
+                        <div
+                          className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:right-0 sm:left-auto sm:w-96 sm:max-w-[calc(100vw-2rem)] mt-2 z-50 p-3.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl ring-1 ring-slate-600/30 text-xs space-y-2.5 animate-in fade-in zoom-in-95 duration-150 max-h-[80vh] overflow-y-auto"
                         >
-                          <div className="font-semibold text-fuchsia-300 flex items-center justify-between text-xs pb-1.5 border-b border-slate-800">
+                          <div className="font-semibold text-slate-200 flex items-center justify-between text-xs pb-1.5 border-b border-slate-800">
                             <span className="flex items-center gap-1.5 font-bold">
-                              <AlertTriangle className="w-4 h-4 text-violet-400 shrink-0" />
-                              Format Notice ({deck.format.toUpperCase()}):
+                              {watchlistBannedCount > 0 ? (
+                                <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+                              ) : (
+                                <Zap className="w-4 h-4 text-amber-400 shrink-0 fill-amber-400" />
+                              )}
+                              <span>Deck Watchlist ({watchlistItems.length} Flagged, {totalWatchlistCards} Cards):</span>
                             </span>
-                            <button 
+                            <button
                               type="button"
-                              onClick={() => setShowFormatNoticeDetails(false)}
+                              onClick={() => setShowGamechangersDetails(false)}
                               className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
-                              title="Close notice"
+                              title="Close"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <ul className="list-disc list-inside space-y-1.5 text-slate-200 text-xs max-h-56 overflow-y-auto pr-1">
-                            {stats.illegalCards.map((msg, i) => (
-                              <li key={i} className="leading-relaxed">{msg}</li>
-                            ))}
-                          </ul>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/30 text-amber-300 font-semibold flex items-center gap-1">
+                              <Zap className="w-3 h-3 text-amber-400" /> {watchlistGamechangerCount} Gamechangers
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-md bg-rose-950/60 border border-rose-500/30 text-rose-300 font-semibold flex items-center gap-1">
+                              <Ban className="w-3 h-3 text-rose-400" /> {watchlistBannedCount} Banned ({activeDeck.format || 'Commander'})
+                            </span>
+                          </div>
+
+                          {watchlistItems.length === 0 ? (
+                            <div className="p-4 text-center bg-slate-950/70 rounded-lg border border-slate-800 text-slate-400 space-y-1.5">
+                              <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-400">
+                                <Sparkles className="w-4 h-4 text-emerald-400" />
+                                <span>No Flagged Cards</span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 leading-relaxed max-w-xs mx-auto">
+                                This deck contains no banned cards or notorious high-salt gamechangers. Well-suited for casual play and pods!
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                              {watchlistItems.map((item, i) => (
+                                <div
+                                  key={i}
+                                  onClick={() => {
+                                    if (onSelectCard && item.card) {
+                                      onSelectCard(item.card as any);
+                                    }
+                                    setShowGamechangersDetails(false);
+                                  }}
+                                  className={`flex items-center justify-between p-2 rounded-lg bg-slate-950/70 border cursor-pointer transition-colors group ${
+                                    item.isBanned
+                                      ? 'border-rose-900/60 hover:border-rose-500/50'
+                                      : 'border-slate-800 hover:border-amber-500/50'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    {item.card.imageUrl && (
+                                      <img src={item.card.imageUrl} alt="" className="w-7 h-9 object-cover rounded shadow-xs shrink-0" />
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className={`font-bold truncate transition-colors ${item.isBanned ? 'text-rose-200 group-hover:text-rose-300' : 'text-slate-200 group-hover:text-amber-300'}`}>
+                                          {item.card.name}
+                                        </span>
+                                        {item.isGamechanger && item.categoryMeta && (
+                                          <span
+                                            className={`shrink-0 text-[9px] uppercase tracking-wide font-extrabold rounded-full px-2 py-0.5 border ${item.categoryMeta.badgeBg} ${item.categoryMeta.badgeBorder} ${item.categoryMeta.badgeText}`}
+                                            title={item.categoryMeta.impactReason}
+                                          >
+                                            {item.categoryMeta.label}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                        {item.isBanned && (
+                                          <span className="text-[9px] uppercase tracking-wide font-extrabold text-rose-300 bg-rose-950/90 border border-rose-500/40 rounded px-1.5 py-0.2 flex items-center gap-1">
+                                            <Ban className="w-2.5 h-2.5 text-rose-400" />
+                                            <span>Banned ({activeDeck.format || 'Commander'})</span>
+                                          </span>
+                                        )}
+                                        {item.isGamechanger && (
+                                          <span className="text-[9px] uppercase tracking-wide font-extrabold text-amber-300 bg-amber-950/90 border border-amber-500/40 rounded px-1.5 py-0.2 flex items-center gap-1">
+                                            <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
+                                            <span>Gamechanger</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-mono font-bold text-slate-400 shrink-0 ml-2">
+                                    ×{item.quantity}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </>
                     )}
                   </div>
-                )}
 
-                {/* MTGNexus URL Text Box */}
-                <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-[200px] md:min-w-[240px] shrink-0">
-                  <div className="relative flex-1 flex items-center">
-                    <span className="absolute left-2.5 text-[11px] font-bold text-slate-400 pointer-events-none select-none">
-                      MTGNexus:
-                    </span>
-                    <input
-                      type="url"
-                      value={nexusUrl}
-                      onChange={(e) => {
-                        const newUrl = e.target.value;
-                        setNexusUrl(newUrl);
-                        onUpdateDeck({
-                          ...deck,
-                          mtgNexusEditThreadUrl: newUrl.trim() || undefined,
-                        });
-                        setHasUnsavedChanges(true);
-                        DeckService.setDeckHasUnsavedChanges(deck.id, true);
-                      }}
-                      placeholder="Thread / Edit URL..."
-                      className="w-full bg-slate-950/90 border border-slate-800 hover:border-slate-700 focus:border-emerald-500 rounded-lg pl-22 pr-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
-                      title="MTGNexus Thread or Edit URL for 1-click sync"
-                    />
-                  </div>
-                  {nexusUrl && (
-                    <button
-                      type="button"
-                      onClick={handleSyncMtgNexus}
-                      disabled={isNexusSyncing}
-                      className="px-2 py-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-900/90 border border-emerald-500/50 text-emerald-300 hover:text-emerald-200 transition-all shrink-0 cursor-pointer flex items-center gap-1.5 text-xs font-bold shadow-xs disabled:opacity-50"
-                      title="Automated Sync: Copy BBCode & Open MTGNexus in new tab"
-                    >
-                      {isNexusSyncing ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                      ) : (
-                        <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                  {/* Format Legality Notice Dropdown (conditional) */}
+                  {stats.illegalCards.length > 0 && (
+                    <div className="relative shrink-0 z-30">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !showFormatNoticeDetails;
+                          closeHeaderPopovers();
+                          setShowFormatNoticeDetails(next);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-fuchsia-950/80 border border-fuchsia-600/60 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-900/70 transition-colors cursor-pointer whitespace-nowrap"
+                        title="Click to view format legality notices"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                        <span>Notice ({stats.illegalCards.length})</span>
+                        <ChevronDown className={`w-3 h-3 transition-transform ${showFormatNoticeDetails ? 'rotate-180' : ''}`} />
+                      </button>
+
+                      {showFormatNoticeDetails && (
+                        <>
+                          <div
+                            className="fixed inset-0 z-40 bg-transparent cursor-default"
+                            onClick={() => setShowFormatNoticeDetails(false)}
+                          />
+                          <div
+                            className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:right-0 sm:left-auto sm:w-96 sm:max-w-[calc(100vw-2rem)] mt-2 z-50 p-3.5 rounded-xl bg-slate-900 border border-fuchsia-600 shadow-2xl ring-1 ring-fuchsia-500/30 text-xs space-y-2 animate-in fade-in zoom-in-95 duration-150 max-h-[80vh] overflow-y-auto"
+                          >
+                            <div className="font-semibold text-fuchsia-300 flex items-center justify-between text-xs pb-1.5 border-b border-slate-800">
+                              <span className="flex items-center gap-1.5 font-bold">
+                                <AlertTriangle className="w-4 h-4 text-violet-400 shrink-0" />
+                                Format Notice ({deck.format.toUpperCase()}):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowFormatNoticeDetails(false)}
+                                className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+                                title="Close notice"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <ul className="list-disc list-inside space-y-1.5 text-slate-200 text-xs max-h-56 overflow-y-auto pr-1">
+                              {stats.illegalCards.map((msg, i) => (
+                                <li key={i} className="leading-relaxed">{msg}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        </>
                       )}
-                      <span className="hidden sm:inline">{isNexusSyncing ? 'Syncing...' : 'Sync'}</span>
-                      <ExternalLink className="w-3 h-3 text-emerald-400/80" />
-                    </button>
+                    </div>
                   )}
-                </div>
-              </div>
 
-              {/* Right Side: Condensed Iteration Dropdown and Format Dropdown */}
-              <div className="flex items-center gap-2 shrink-0 ml-auto flex-wrap">
-                {/* Condensed Historical Version / Iteration Dropdown */}
-                <div
-                  className={`relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs shadow-xs transition-colors border cursor-pointer ${
-                    isHistoricalView
-                      ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                  title="Click to select historical iteration snapshot"
-                >
-                  <Clock className={`w-3.5 h-3.5 shrink-0 pointer-events-none ${isHistoricalView ? 'text-amber-400' : 'text-slate-400'}`} />
-                  <span className="font-semibold text-xs pointer-events-none select-none">
-                    {isHistoricalView && selectedHistoryItem ? (
-                      (() => {
-                        const hIdx = historyList.findIndex(h => (h.id || h.historyId) === selectedHistoryId || h.historyId === selectedHistoryId);
-                        const vNum = hIdx !== -1 ? historyList.length - hIdx : '';
-                        return `v#${vNum}`;
-                      })()
-                    ) : (
-                      'Live'
-                    )}
-                  </span>
-                  <ChevronDown className="w-3 h-3 text-slate-500 shrink-0 pointer-events-none" />
-
-                  <select
-                    value={selectedHistoryId}
-                    onChange={(e) => setSelectedHistoryId(e.target.value)}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer text-slate-900"
-                    title="Select historical iteration to view"
+                  {/* Quick 1-click History (Compare Iterations), Game Summary & Sync buttons */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeHeaderPopovers();
+                      setShowCompareModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-slate-300 hover:text-cyan-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    title="Compare deck iterations via /mtgtools/comparefiles"
                   >
-                    <option value="current" className="bg-slate-900 text-slate-200 py-1">
-                      Current Version ({currentDeckCardCount} cards) {historyList.length === 0 ? '(No History)' : '(Live Draft)'}{currentVersionChangeIndicator ? ` • ${currentVersionChangeIndicator}` : ''}
-                    </option>
-                    {historyList.map((item, idx) => {
-                      const hId = item.id || item.historyId;
-                      return (
-                        <option key={hId || idx} value={hId} className="bg-slate-900 text-slate-200 py-1">
-                          {formatIterationLabel(item, idx)}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    <GitCompare className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>{isHistoricalView ? 'Compare with Live' : 'History'}</span>
+                    {!isHistoricalView && (pendingChanges.added.length > 0 || pendingChanges.deleted.length > 0) && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/80 border border-cyan-500/40">
+                        {pendingChanges.added.length > 0 && (
+                          <span className="text-emerald-400">+{pendingChanges.added.reduce((s, i) => s + i.diffQuantity, 0)}</span>
+                        )}
+                        {pendingChanges.deleted.length > 0 && (
+                          <span className="text-rose-400">-{pendingChanges.deleted.reduce((s, i) => s + i.diffQuantity, 0)}</span>
+                        )}
+                      </span>
+                    )}
+                  </button>
 
-                  {isHistoricalView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeHeaderPopovers();
+                      setShowGameSummaryModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/40 text-slate-300 hover:text-emerald-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    title="Generate Game Summary BBCode (BBCodeType 3 via /mtgtools/getbbcode)"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Game Summary</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeHeaderPopovers();
+                      if (nexusUrl.trim() || deck.mtgNexusEditThreadUrl) {
+                        handleSyncMtgNexus();
+                      } else {
+                        setIsEditingTitle(true);
+                        setNexusSyncToast('Enter an MTGNexus Thread / Edit URL to enable 1-click Sync.');
+                        setTimeout(() => setNexusSyncToast(null), 3500);
+                      }
+                    }}
+                    disabled={isNexusSyncing}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                      nexusUrl.trim() || deck.mtgNexusEditThreadUrl
+                        ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-500/40 text-emerald-300 hover:text-emerald-200'
+                        : 'bg-slate-800/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                    title={
+                      nexusUrl.trim() || deck.mtgNexusEditThreadUrl
+                        ? 'Automated Sync: Copy BBCode & Open MTGNexus in new tab'
+                        : 'Set an MTGNexus Thread / Edit URL to sync'
+                    }
+                  >
+                    {isNexusSyncing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+                    ) : (
+                      <Zap className={`w-3.5 h-3.5 shrink-0 ${nexusUrl.trim() || deck.mtgNexusEditThreadUrl ? 'text-emerald-400' : 'text-slate-400'}`} />
+                    )}
+                    <span>{isNexusSyncing ? 'Syncing...' : 'Sync'}</span>
+                    {(nexusUrl.trim() || deck.mtgNexusEditThreadUrl) && (
+                      <ExternalLink className="w-3 h-3 text-emerald-400/80 shrink-0" />
+                    )}
+                  </button>
+
+                  {/* Consolidated More / Tools Menu */}
+                  <div className="relative z-30">
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteHistoricalIteration(selectedHistoryId);
+                      onClick={() => {
+                        const next = !showToolsMenu;
+                        closeHeaderPopovers();
+                        setShowToolsMenu(next);
                       }}
-                      className="relative z-10 p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0 ml-0.5"
-                      title="Delete this historical iteration"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        showToolsMenu
+                          ? 'bg-slate-800 border-violet-500/50 text-white'
+                          : 'bg-slate-800/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                      title="Stats, Sample Hand, Binder & Checklist, Recommendations, Export/Import, MTGNexus URL, and Archive"
                     >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                      <MoreHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>More</span>
+                      <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${showToolsMenu ? 'rotate-180' : ''}`} />
                     </button>
-                  )}
-                </div>
 
-                {/* Format Dropdown */}
-                <select
-                  value={deck.format}
-                  onChange={(e) => {
-                    const newFormat = e.target.value as MTGFormat;
-                    setFormat(newFormat);
-                    onUpdateDeck({ ...deck, format: newFormat, updatedAt: Date.now() });
-                    setHasUnsavedChanges(true);
-                  }}
-                  className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-300 capitalize font-bold outline-none cursor-pointer focus:border-violet-500/50 hover:bg-slate-800 shadow-xs"
-                >
-                  <option value="commander">Commander / EDH</option>
-                  <option value="standard">Standard</option>
-                  <option value="modern">Modern</option>
-                  <option value="pioneer">Pioneer</option>
-                  <option value="legacy">Legacy</option>
-                  <option value="vintage">Vintage</option>
-                  <option value="pauper">Pauper</option>
-                  <option value="casual">Casual</option>
-                </select>
+                    {showToolsMenu && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-40 bg-transparent cursor-default"
+                          onClick={() => setShowToolsMenu(false)}
+                        />
+                        <div className="fixed left-3 right-3 top-24 sm:absolute sm:top-full sm:right-0 sm:left-auto sm:w-80 sm:max-w-[calc(100vw-2rem)] mt-2 z-50 p-2 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl ring-1 ring-slate-600/30 text-xs space-y-1 animate-in fade-in zoom-in-95 duration-150 max-h-[82vh] overflow-y-auto">
+                          <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            <span>Deck Tools &amp; Actions</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowToolsMenu(false)}
+                              className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-slate-800 cursor-pointer"
+                              title="Close"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setShowStatsModal(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 hover:text-violet-200 font-semibold transition-colors cursor-pointer text-left"
+                          >
+                            <BarChart2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                            <span>Curve &amp; Stats</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setShowHandSimulator(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 hover:text-emerald-200 font-semibold transition-colors cursor-pointer text-left"
+                          >
+                            <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>Sample Hand</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setShowRecommendationsModal(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 hover:text-amber-200 font-semibold transition-colors cursor-pointer text-left"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>Recommendations</span>
+                          </button>
+
+                          {/* Binder, Checklist & Print Section */}
+                          <div className="mt-1 pt-2 px-2 pb-1.5 border-t border-slate-800 space-y-2">
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Ownership Binder
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={activeDeck.binderId || 'all'}
+                                  onChange={async (e) => {
+                                    const targetBinderId = e.target.value;
+                                    const updatedDeck = { ...activeDeck, binderId: targetBinderId, updatedAt: Date.now() };
+                                    await onUpdateDeck(updatedDeck);
+                                    const binderObj = binders.find((b) => b.id === targetBinderId);
+                                    const binderLabel = targetBinderId === 'all' ? 'All Binders' : (binderObj?.name || 'Selected Binder');
+                                    setNexusSyncToast(`Checking deck ownership against ${binderLabel}`);
+                                    setTimeout(() => setNexusSyncToast(null), 3000);
+                                  }}
+                                  className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold text-xs focus:outline-none focus:border-violet-500 cursor-pointer"
+                                  title="Choose which Collection Binder to look at to determine owned vs missing cards for this deck"
+                                >
+                                  <option value="all" className="bg-slate-900 text-white">All Binders (Collection)</option>
+                                  {binders.map((b) => (
+                                    <option key={b.id} value={b.id} className="bg-slate-900 text-white">
+                                      {b.name} ({b.cards?.length || 0} cards)
+                                    </option>
+                                  ))}
+                                </select>
+                                <a
+                                  href={
+                                    activeDeck.binderId && activeDeck.binderId !== 'all'
+                                      ? `?binder=${encodeURIComponent(activeDeck.binderId)}`
+                                      : '?tab=collection'
+                                  }
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-400 hover:text-emerald-400 hover:border-emerald-500/50 transition-colors inline-flex items-center justify-center shrink-0"
+                                  title={
+                                    activeDeck.binderId && activeDeck.binderId !== 'all'
+                                      ? `Open "${binders.find((b) => b.id === activeDeck.binderId)?.name || 'Binder'}" in a new tab`
+                                      : 'Open Collection Binders in a new tab'
+                                  }
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowToolsMenu(false);
+                                setShowBinderChecklistModal(true);
+                              }}
+                              className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/40 text-slate-200 hover:text-emerald-300 font-semibold transition-colors cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2">
+                                <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Physical Binder Checklist</span>
+                              </span>
+                              <span className="text-[10px] text-slate-500">Audit</span>
+                            </button>
+
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="text-[11px] text-slate-400 font-medium">Print layout:</span>
+                              <ChecklistPrintButtonGroup
+                                onPrint={(cols) => {
+                                  setShowToolsMenu(false);
+                                  handlePrintDeckChecklist(cols);
+                                }}
+                                size="compact"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="my-1 border-t border-slate-800" />
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setExportModalInitialTab('export');
+                              setShowExportModal(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 hover:text-indigo-200 font-semibold transition-colors cursor-pointer text-left"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                            <span>Export Deck</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setExportModalInitialTab('import');
+                              setShowExportModal(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 hover:text-fuchsia-200 font-semibold transition-colors cursor-pointer text-left"
+                          >
+                            <Upload className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+                            <span>Import Decklist</span>
+                          </button>
+
+                          {/* MTGNexus URL */}
+                          <div className="mt-1 pt-2 px-2 pb-1.5 border-t border-slate-800 space-y-1.5">
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              MTGNexus Sync URL
+                            </label>
+                            <input
+                              type="url"
+                              value={nexusUrl}
+                              onChange={(e) => {
+                                const newUrl = e.target.value;
+                                setNexusUrl(newUrl);
+                                onUpdateDeck({
+                                  ...deck,
+                                  mtgNexusEditThreadUrl: newUrl.trim() || undefined,
+                                });
+                                setHasUnsavedChanges(true);
+                                DeckService.setDeckHasUnsavedChanges(deck.id, true);
+                              }}
+                              placeholder="Thread / Edit URL..."
+                              className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
+                              title="MTGNexus Thread or Edit URL for 1-click sync"
+                            />
+                          </div>
+
+                          {!isHistoricalView && onToggleArchiveDeck && (
+                            <>
+                              <div className="my-1 border-t border-slate-800" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowToolsMenu(false);
+                                  onToggleArchiveDeck(deck, !deck.isArchived);
+                                }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg font-semibold transition-colors cursor-pointer text-left ${
+                                  deck.isArchived
+                                    ? 'text-amber-300 hover:bg-amber-500/15'
+                                    : 'text-slate-300 hover:bg-amber-500/10 hover:text-amber-200'
+                                }`}
+                              >
+                                {deck.isArchived ? (
+                                  <>
+                                    <ArchiveRestore className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <span>Unarchive Deck</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span>Archive Deck</span>
+                                  </>
+                                )}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -3439,6 +3549,13 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   Filtering deck: Showing <strong className="text-emerald-300">Owned cards only</strong> ({ownershipStats.owned} of {ownershipStats.needed} copies in your collection).
                 </span>
               </>
+            ) : ownershipFilter === 'in-use' ? (
+              <>
+                <Boxes className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  Filtering deck: Showing <strong className="text-amber-300">All Copies In Use</strong> ({overcommittedCards.length} cards where total deck usage exceeds your binder collection).
+                </span>
+              </>
             ) : (
               <>
                 <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3449,23 +3566,6 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {ownershipFilter === 'in-use' && (
-              <div className="flex items-center justify-between gap-3 text-xs text-amber-200 w-full">
-                <div className="flex items-center gap-2">
-                  <Boxes className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    Filtering deck: Showing <strong className="text-amber-300">All Copies In Use</strong> ({overcommittedCards.length} cards where total deck usage exceeds your binder collection).
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOwnershipFilter('all')}
-                  className="text-[11px] underline text-amber-400 hover:text-amber-200 cursor-pointer shrink-0"
-                >
-                  Show All Cards
-                </button>
-              </div>
-            )}
             {ownershipFilter === 'unowned' && ownershipStats.missingList.length > 0 && (
               <button
                 type="button"
@@ -4251,7 +4351,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       priceBrackets.forEach((b) => {
         const pileCards = priceMap.get(b.key) || [];
         if (pileCards.length > 0) {
-          pileCards.sort((a, b) => getCardUnitPrice(b) - getCardUnitPrice(a) || a.name.localeCompare(b.name));
+          pileCards.sort((a, b) => getCardUnitPrice(b) - getCardUnitPrice(a) || (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : ''));
           piles.push({
             id: `price-${b.key}`,
             title: b.title,
@@ -4386,7 +4486,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         const pileCards = catMap.get(title) || [];
         if (pileCards.length > 0) {
           // When sorting by category, sort cards alphabetically by name within each category pile
-          pileCards.sort((a, b) => a.name.localeCompare(b.name));
+          pileCards.sort((a, b) => (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : ''));
           piles.push({
             id: `cat-${title}`,
             title,
@@ -4912,7 +5012,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       return `https://api.scryfall.com/cards/${scryId}?format=image&version=art_crop`;
     }
 
-    if (card.name) {
+    if (card.name && typeof card.name === 'string') {
       const cleanName = card.name.split(' // ')[0].trim();
       return `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(cleanName)}&format=image&version=art_crop`;
     }
@@ -4984,7 +5084,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   const target = e.currentTarget;
                   if (card.scryfallId && !target.src.includes(`cards/${card.scryfallId}`)) {
                     target.src = `https://api.scryfall.com/cards/${card.scryfallId}?format=image&version=art_crop`;
-                  } else if (card.name && !target.src.includes('/cards/named')) {
+                  } else if (card.name && typeof card.name === 'string' && !target.src.includes('/cards/named')) {
                     const clean = card.name.split(' // ')[0].trim();
                     target.src = `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(clean)}&format=image&version=art_crop`;
                   } else if (card.imageUrl && target.src !== card.imageUrl) {

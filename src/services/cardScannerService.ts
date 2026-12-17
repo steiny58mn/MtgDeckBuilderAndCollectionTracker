@@ -315,7 +315,7 @@ export function doesCardMatchExpectedName(
   card: ScryfallCard | null | undefined,
   expectedName: string
 ): boolean {
-  if (!card || !expectedName) return false;
+  if (!card || !expectedName || typeof expectedName !== 'string') return false;
   const exp = expectedName.trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
   if (!exp) return false;
 
@@ -399,17 +399,17 @@ export async function lookupExactScryfallCard(
   setCode?: string,
   collectorNumber?: string
 ): Promise<ScryfallCard | null> {
-  const cleanSet = (setCode || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cleanSet = (typeof setCode === 'string' ? setCode : '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   
   // Clean rawNum of slashes (e.g. "045/281" -> "045", "242 / 271" -> "242", "#045" -> "045")
-  let rawNum = (collectorNumber || '').trim();
+  let rawNum = (typeof collectorNumber === 'string' ? collectorNumber : '').trim();
   if (rawNum.includes('/')) {
     rawNum = rawNum.split('/')[0].trim();
   }
   rawNum = rawNum.replace(/^[#\s\.\-]+/, '').trim();
 
   const unpaddedNum = rawNum.replace(/^0+(?=\d)/, ''); // e.g. "045" -> "45"
-  const cleanName = (cardName || '').trim();
+  const cleanName = (typeof cardName === 'string' ? cardName : '').trim();
   const normClean = cleanName.toLowerCase();
 
   const scryHeaders: HeadersInit = {
@@ -1407,7 +1407,7 @@ export function parseCardAiResponse(rawResponseText: string): {
   is_foil: boolean;
   confidence: 'high' | 'medium' | 'low';
 } {
-  if (!rawResponseText) {
+  if (!rawResponseText || typeof rawResponseText !== 'string') {
     throw new Error('Gemini Vision did not return any analysis for the image');
   }
 
@@ -1428,9 +1428,9 @@ export function parseCardAiResponse(rawResponseText: string): {
     // Attempt direct parse
     try {
       const parsed = JSON.parse(candidateJson);
-      let name = (parsed.card_name || parsed.name || parsed.cardName || parsed.title || parsed.cardTitle || '').trim();
+      let name = String(parsed.card_name || parsed.name || parsed.cardName || parsed.title || parsed.cardTitle || '').trim();
       if (!isValidCardName(name)) name = '';
-      const set = (parsed.set_code || parsed.setCode || parsed.set || parsed.expansion || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+      const set = String(parsed.set_code || parsed.setCode || parsed.set || parsed.expansion || '').trim().replace(/[^a-zA-Z0-9]/g, '');
       let rawNumStr = String(parsed.collector_number || parsed.collectorNumber || parsed.number || parsed.collector_no || '').trim();
       if (rawNumStr.includes('/')) rawNumStr = rawNumStr.split('/')[0].trim();
       const num = rawNumStr.replace(/[^a-zA-Z0-9]/g, '');
@@ -1452,9 +1452,9 @@ export function parseCardAiResponse(rawResponseText: string): {
           .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":')
           .replace(/'/g, '"');
         const parsed = JSON.parse(quotedKeysJson);
-        let name = (parsed.card_name || parsed.name || parsed.cardName || parsed.title || parsed.cardTitle || '').trim();
+        let name = String(parsed.card_name || parsed.name || parsed.cardName || parsed.title || parsed.cardTitle || '').trim();
         if (!isValidCardName(name)) name = '';
-        const set = (parsed.set_code || parsed.setCode || parsed.set || parsed.expansion || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+        const set = String(parsed.set_code || parsed.setCode || parsed.set || parsed.expansion || '').trim().replace(/[^a-zA-Z0-9]/g, '');
         let rawNumStr2 = String(parsed.collector_number || parsed.collectorNumber || parsed.number || parsed.collector_no || '').trim();
         if (rawNumStr2.includes('/')) rawNumStr2 = rawNumStr2.split('/')[0].trim();
         const num = rawNumStr2.replace(/[^a-zA-Z0-9]/g, '');

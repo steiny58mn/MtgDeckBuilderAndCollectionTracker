@@ -149,7 +149,7 @@ export const DeckList: React.FC<DeckListProps> = ({
       const matchFormat = filterFormat === 'all' || d.format === filterFormat;
       const matchSearch = 
         !searchQuery.trim() || 
-        d.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+        (d.name || '').toLowerCase().includes(searchQuery.toLowerCase()) || 
         d.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
         d.commanderName?.toLowerCase().includes(searchQuery.toLowerCase());
       return matchArchive && matchFormat && matchSearch;

@@ -103,22 +103,23 @@ const resolveDeckCardEntry = (
   scryfallMap: Map<string, any>,
   idPrefix: string
 ): DeckCard => {
-  const exactLower = entry.name.toLowerCase().trim();
+  const safeEntryName = typeof entry?.name === 'string' ? entry.name : '';
+  const exactLower = safeEntryName.toLowerCase().trim();
   const frontLower = exactLower.split(/\s*\/\/\s*/)[0].trim();
-  const canonical = getCanonicalCardName(entry.name).toLowerCase().trim();
+  const canonical = getCanonicalCardName(safeEntryName).toLowerCase().trim();
   const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
   const matchedScry = scryfallMap.get(exactLower)
     || scryfallMap.get(frontLower)
     || scryfallMap.get(canonical)
     || scryfallMap.get(canonicalFront)
-    || getCardFromLocalCache(entry.name)
+    || getCardFromLocalCache(safeEntryName)
     || getCardFromLocalCache(canonical);
 
-  const isConspiracy = isConspiracyCardName(entry.name);
-  const knownType = getKnownCardType(entry.name);
+  const isConspiracy = isConspiracyCardName(safeEntryName);
+  const knownType = getKnownCardType(safeEntryName);
   const rawType = matchedScry?.type_line || matchedScry?.card_faces?.[0]?.type_line || '';
   const isTypeValid = rawType && !isInvalidCardType(rawType);
-  const type_line = isConspiracy ? 'Conspiracy' : (isTypeValid ? rawType : (knownType || getCardFrontTypeLine({ name: entry.name })));
+  const type_line = isConspiracy ? 'Conspiracy' : (isTypeValid ? rawType : (knownType || getCardFrontTypeLine({ name: safeEntryName })));
 
   return {
     id: `card-${Date.now()}-${idPrefix}-${Math.random().toString(36).substr(2, 5)}`,
@@ -164,7 +165,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
 }) => {
   const sortedExistingDecks = useMemo(() => {
     return [...existingDecks].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+      (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : '', undefined, { sensitivity: 'base', numeric: true })
     );
   }, [existingDecks]);
 
@@ -228,7 +229,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
       if (!includeBasicLands && isBasicLand(card)) return;
 
       // Collection filter
-      const lowerName = card.name.trim().toLowerCase();
+      const lowerName = (typeof card?.name === 'string' ? card.name : '').trim().toLowerCase();
       const inCol = collectionCardMap.has(lowerName);
       if (onlyNotInCollection && inCol) return;
 
@@ -269,7 +270,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
     const next = new Set<string>();
     eligibleDeckCards.forEach(({ card, key }) => {
       if (!includeBasicLands && isBasicLand(card)) return;
-      const lowerName = card.name.trim().toLowerCase();
+      const lowerName = (typeof card?.name === 'string' ? card.name : '').trim().toLowerCase();
       if (!collectionCardMap.has(lowerName)) {
         next.add(key);
       }
@@ -283,7 +284,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
 
     if (proxySearchTerm.trim()) {
       const q = proxySearchTerm.toLowerCase();
-      list = list.filter(({ card }) => card.name.toLowerCase().includes(q));
+      list = list.filter(({ card }) => (typeof card?.name === 'string' ? card.name : '').toLowerCase().includes(q));
     }
 
     return [...list].sort((a, b) => {
@@ -295,7 +296,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
       if (!aSelected && bSelected) return 1;
 
       // 2. Secondary alphabetical sort by card name
-      const nameComp = a.card.name.localeCompare(b.card.name);
+      const nameComp = (typeof a?.card?.name === 'string' ? a.card.name : '').localeCompare(typeof b?.card?.name === 'string' ? b.card.name : '');
       if (nameComp !== 0) return nameComp;
 
       return a.originalIndex - b.originalIndex;
@@ -313,7 +314,7 @@ export const DeckExportModal: React.FC<DeckExportModalProps> = ({
       }
     });
     // Sort proxy sheets alphabetically for easy physical sorting
-    return list.sort((a, b) => a.name.localeCompare(b.name));
+    return list.sort((a, b) => (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : ''));
   }, [eligibleDeckCards, selectedCardKeys]);
 
   const totalSheetsCount = Math.ceil(cardsToPrintList.length / 9);

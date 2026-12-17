@@ -25,11 +25,13 @@ export const JsonErrorModal: React.FC<JsonErrorModalProps> = ({
   const [viewMode, setViewMode] = useState<'raw' | 'formatted'>('raw');
   const [searchFilter, setSearchFilter] = useState('');
 
+  const safeRawJson = typeof rawJson === 'string' ? rawJson : (rawJson == null ? '' : String(rawJson));
+
   // Attempt to parse & format JSON if valid
   const { formattedJson, isValidJson, parseError } = useMemo(() => {
-    if (!rawJson) return { formattedJson: '', isValidJson: false, parseError: 'Empty input' };
+    if (!safeRawJson) return { formattedJson: '', isValidJson: false, parseError: 'Empty input' };
     try {
-      const parsed = JSON.parse(rawJson);
+      const parsed = JSON.parse(safeRawJson);
       return {
         formattedJson: JSON.stringify(parsed, null, 2),
         isValidJson: true,
@@ -38,7 +40,7 @@ export const JsonErrorModal: React.FC<JsonErrorModalProps> = ({
     } catch (err: any) {
       // Try cleaning markdown code fences or trailing commas for preview
       try {
-        const cleaned = rawJson
+        const cleaned = safeRawJson
           .replace(/```(?:json)?/gi, '')
           .replace(/,\s*([\}\]])/g, '$1')
           .trim();
@@ -50,18 +52,18 @@ export const JsonErrorModal: React.FC<JsonErrorModalProps> = ({
         };
       } catch (_subErr) {
         return {
-          formattedJson: rawJson,
+          formattedJson: safeRawJson,
           isValidJson: false,
           parseError: err?.message || 'Invalid JSON syntax',
         };
       }
     }
-  }, [rawJson]);
+  }, [safeRawJson]);
 
-  const activeText = viewMode === 'formatted' && isValidJson ? formattedJson : rawJson;
+  const activeText = viewMode === 'formatted' && isValidJson ? formattedJson : safeRawJson;
 
   const lines = useMemo(() => {
-    if (!activeText) return [];
+    if (!activeText || typeof activeText !== 'string') return [];
     return activeText.split('\n');
   }, [activeText]);
 

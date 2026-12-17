@@ -75,7 +75,7 @@ const escapeHtml = (str?: string | number | null): string => {
  * and condenses long names so multiple decks can fit in tight checklist columns.
  */
 export const abbreviateDeckName = (name: string): string => {
-  if (!name) return '';
+  if (!name || typeof name !== 'string') return '';
   let clean = name.trim();
 
   // Strip prefixes like "EDH - ", "EDH: ", "Commander: ", "Deck - ", "MTG: "
@@ -162,8 +162,8 @@ const drawFoilBadge = (doc: jsPDF, x: number, y: number, height: number, cols: n
 
 export const generateChecklistPdf = async (options: ChecklistPrintOptions): Promise<jsPDF> => {
   const {
-    title,
-    subtitle = 'MTG Physical Card Verification & Gathering Checklist',
+    title: rawTitle,
+    subtitle: rawSubtitle,
     binderName,
     deckName,
     deckFormat,
@@ -173,7 +173,13 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
     filterLabel,
     columns = 2,
     items = [],
-  } = options;
+  } = options || ({} as ChecklistPrintOptions);
+
+  const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle : 'MTG Checklist';
+  const subtitle = typeof rawSubtitle === 'string' && rawSubtitle.trim()
+    ? rawSubtitle
+    : 'MTG Physical Card Verification & Gathering Checklist';
+  const safeDeckFormat = typeof deckFormat === 'string' ? deckFormat : '';
 
   const { jsPDF: JsPdfCtor } = await import('jspdf');
   const doc = new JsPdfCtor({
@@ -223,7 +229,7 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
         `${columns} Column${columns > 1 ? 's' : ''} (A-Z Left to Right)`,
       ];
       if (binderName) metaParts.push(`Binder: ${binderName}`);
-      if (deckName) metaParts.push(`Deck: ${deckName}${deckFormat ? ` (${deckFormat.toUpperCase()})` : ''}`);
+      if (deckName) metaParts.push(`Deck: ${deckName}${safeDeckFormat ? ` (${safeDeckFormat.toUpperCase()})` : ''}`);
       if (verifiedCount !== undefined && totalCards !== undefined) {
         metaParts.push(`Verified: ${verifiedCount}/${totalCards} (${percentVerified || 0}%)`);
       }
@@ -386,7 +392,7 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
       doc.setFontSize(cols === 4 ? 5.8 : cols === 3 ? 6.5 : 7.2);
       doc.setTextColor(isChecked ? 100 : 15, isChecked ? 116 : 23, isChecked ? 139 : 42);
 
-      let cardDisplayName = item.name || '';
+      let cardDisplayName = typeof item.name === 'string' ? item.name : '';
       if (item.category === 'commander') cardDisplayName += ' (Cmdr)';
       const truncName = doc.splitTextToSize(cardDisplayName, maxNameWidth)[0] || cardDisplayName;
       doc.text(truncName, nameStartX, itemY + (cols === 4 ? 7.6 : 8.2));
@@ -403,7 +409,7 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
       // Bottom line: Set abbreviation & card number in italics, plus decks usage
       const bottomY = itemY + (cols === 4 ? 16.5 : cols === 3 ? 16.0 : cols === 2 ? 15.5 : 14.5);
       const collNum = item.collectorNumber || (item as any).collector_number || '';
-      const setStr = item.set
+      const setStr = typeof item.set === 'string' && item.set
         ? `${item.set.toUpperCase()}${collNum ? ` #${collNum}` : ''}`
         : '';
 
@@ -420,9 +426,15 @@ export const generateChecklistPdf = async (options: ChecklistPrintOptions): Prom
 
       // Decks info ONLY if copies are in other decks (NO quantities, abbreviated names, all decks listed)
       let rawDeckNames: string[] = [];
-      if (item.decksList && item.decksList.length > 0) {
-        rawDeckNames = item.decksList.map((d) => d.deckName);
-      } else if (item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
+      if (Array.isArray(item.decksList) && item.decksList.length > 0) {
+        rawDeckNames = item.decksList.map((d) => (typeof d?.deckName === 'string' ? d.deckName : ''));
+      } else if (
+        typeof item.deckUsageText === 'string' &&
+        item.deckUsageText &&
+        !item.deckUsageText.includes('None') &&
+        !item.deckUsageText.includes('Binder Only') &&
+        !item.deckUsageText.includes('Not in any decks')
+      ) {
         rawDeckNames = item.deckUsageText.split(',').map((s) => s.replace(/^\s*(in\s+\d+\s+other\s+decks?:\s*|\d+x\s+(in\s+)?)/i, '').replace(/["'“”]/g, '').trim()).filter(Boolean);
       }
 
@@ -508,8 +520,8 @@ export const downloadChecklistPdf = async (options: ChecklistPrintOptions): Prom
 
 export const generateChecklistHtml = (options: ChecklistPrintOptions): string => {
   const {
-    title,
-    subtitle = 'MTG Physical Card Verification & Gathering Checklist',
+    title: rawTitle,
+    subtitle: rawSubtitle,
     binderName,
     deckName,
     deckFormat,
@@ -519,7 +531,13 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     filterLabel,
     columns = 2,
     items = [],
-  } = options;
+  } = options || ({} as ChecklistPrintOptions);
+
+  const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle : 'MTG Checklist';
+  const subtitle = typeof rawSubtitle === 'string' && rawSubtitle.trim()
+    ? rawSubtitle
+    : 'MTG Physical Card Verification & Gathering Checklist';
+  const safeDeckFormat = typeof deckFormat === 'string' ? deckFormat : '';
 
   const isDeckChecklist = Boolean(deckName);
   const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
@@ -539,18 +557,18 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     const boxClass = isChecked ? 'check-box checked' : 'check-box';
     const foilBadge = item.isFoil ? '<span class="foil-badge" title="Foil">&#9733;</span>' : '';
     const collNum = item.collectorNumber || (item as any).collector_number || '';
-    const setInfo = item.set ? `${escapeHtml(item.set.toUpperCase())}${collNum ? ` #${escapeHtml(collNum)}` : ''}` : (collNum ? `#${escapeHtml(collNum)}` : '');
+    const setInfo = typeof item.set === 'string' && item.set ? `${escapeHtml(item.set.toUpperCase())}${collNum ? ` #${escapeHtml(collNum)}` : ''}` : (collNum ? `#${escapeHtml(collNum)}` : '');
     const categoryBadge = item.category && item.category !== 'main' ? `<span class="category-badge">${escapeHtml(item.category)}</span>` : '';
 
     const totalOwned = item.totalOwned !== undefined ? item.totalOwned : item.quantity;
     const totalInDecks = item.totalInDecks !== undefined ? item.totalInDecks : 0;
 
     let decksSummaryHtml = '';
-    if (item.decksList && item.decksList.length > 0) {
+    if (Array.isArray(item.decksList) && item.decksList.length > 0) {
       decksSummaryHtml = item.decksList.map((d) => {
         return `<span class="deck-chip"><b>${d.quantity}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
       }).join(', ');
-    } else if (item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
+    } else if (typeof item.deckUsageText === 'string' && item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
       decksSummaryHtml = `<span class="deck-text">${escapeHtml(item.deckUsageText)}</span>`;
     } else {
       decksSummaryHtml = '-';
@@ -584,18 +602,18 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
     const boxClass = isChecked ? 'check-box checked' : 'check-box';
     const foilBadge = item.isFoil ? '<span class="foil-badge" title="Foil">&#9733;</span>' : '';
     const collNum = item.collectorNumber || (item as any).collector_number || '';
-    const setInfo = item.set ? `${escapeHtml(item.set.toUpperCase())}${collNum ? ` #${escapeHtml(collNum)}` : ''}` : (collNum ? `#${escapeHtml(collNum)}` : '');
+    const setInfo = typeof item.set === 'string' && item.set ? `${escapeHtml(item.set.toUpperCase())}${collNum ? ` #${escapeHtml(collNum)}` : ''}` : (collNum ? `#${escapeHtml(collNum)}` : '');
     const categoryBadge = item.category && item.category !== 'main' ? `<span class="category-badge">${escapeHtml(item.category)}</span>` : '';
 
     const totalOwned = item.totalOwned !== undefined ? item.totalOwned : item.quantity;
     const totalInDecks = item.totalInDecks !== undefined ? item.totalInDecks : 0;
 
     let decksSummaryHtml = '';
-    if (item.decksList && item.decksList.length > 0) {
+    if (Array.isArray(item.decksList) && item.decksList.length > 0) {
       decksSummaryHtml = item.decksList.map((d) => {
         return `<span class="deck-chip"><b>${d.quantity}x</b> in &ldquo;${escapeHtml(d.deckName)}&rdquo;</span>`;
       }).join(', ');
-    } else if (item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
+    } else if (typeof item.deckUsageText === 'string' && item.deckUsageText && !item.deckUsageText.includes('None') && !item.deckUsageText.includes('Binder Only') && !item.deckUsageText.includes('Not in any decks')) {
       decksSummaryHtml = `<span class="deck-text">${escapeHtml(item.deckUsageText)}</span>`;
     }
 
@@ -1337,7 +1355,7 @@ export const generateChecklistHtml = (options: ChecklistPrintOptions): string =>
         <span class="meta-tag">Generated: <b>${escapeHtml(dateFormatted)}</b></span>
         <span class="meta-tag">Total Items: <b>${items.length}</b> cards (<b>${totalQuantity}</b> copies)</span>
         ${binderName ? `<span class="meta-tag">Binder: <b>${escapeHtml(binderName)}</b></span>` : ''}
-        ${deckName ? `<span class="meta-tag">Deck: <b>${escapeHtml(deckName)}${deckFormat ? ` (${escapeHtml(deckFormat.toUpperCase())})` : ''}</b></span>` : ''}
+        ${deckName ? `<span class="meta-tag">Deck: <b>${escapeHtml(deckName)}${safeDeckFormat ? ` (${escapeHtml(safeDeckFormat.toUpperCase())})` : ''}</b></span>` : ''}
         ${verifiedCount !== undefined && totalCards !== undefined ? `
           <span class="meta-tag highlight">Verified: <b>${verifiedCount} / ${totalCards}</b> (${percentVerified || 0}%)</span>
         ` : ''}

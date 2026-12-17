@@ -6,7 +6,7 @@ export interface EdhrecCommanderStats {
 const edhrecCache = new Map<string, Promise<EdhrecCommanderStats | null>>();
 
 export function sanitizeCardName(name: string): string {
-  if (!name) return '';
+  if (!name || typeof name !== 'string') return '';
   return name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '') // strip diacritics (accents)
@@ -21,7 +21,7 @@ export function sanitizeCardName(name: string): string {
  * EDHREC partner pages are typically formatted alphabetically (e.g. krav-the-unredeemed-regna-the-redeemer).
  */
 export function getCommanderCandidateSlugs(commanderName: string): string[] {
-  if (!commanderName) return [];
+  if (!commanderName || typeof commanderName !== 'string') return [];
   const parts = commanderName.split(' // ').map((p) => p.trim()).filter(Boolean);
   if (parts.length > 1) {
     const slug1 = sanitizeCardName(parts[0]);
@@ -39,7 +39,7 @@ export function getCommanderCandidateSlugs(commanderName: string): string[] {
 }
 
 export function getCommanderData(commanderName: string): Promise<EdhrecCommanderStats | null> {
-  if (!commanderName) return Promise.resolve(null);
+  if (!commanderName || typeof commanderName !== 'string') return Promise.resolve(null);
   const cacheKey = commanderName.trim().toLowerCase();
   if (edhrecCache.has(cacheKey)) {
     return edhrecCache.get(cacheKey)!;

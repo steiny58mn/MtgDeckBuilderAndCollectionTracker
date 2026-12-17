@@ -111,14 +111,15 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
   const binderTotal = binderNormal + binderFoil;
 
   const names = getCardNames(card);
+  const actualNameStr = typeof names.actualName === 'string' ? names.actualName : '';
   const oracleStatsName = names.oracleName || card.name;
-  const faceParts = names.actualName.includes(' // ') ? names.actualName.split(' // ') : null;
+  const faceParts = actualNameStr.includes(' // ') ? actualNameStr.split(' // ') : null;
   const displayName =
     isFlipped && faceParts && faceParts[1]
       ? faceParts[1].trim()
       : isFlipped && card.card_faces && card.card_faces[1]?.name && !names.hasAlternateName
         ? card.card_faces[1].name
-        : names.actualName;
+        : actualNameStr;
   const displayTypeLine =
     isFlipped && card.card_faces && card.card_faces[1]?.type_line
       ? card.card_faces[1].type_line
@@ -150,7 +151,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
         title="Click to inspect, or Right+Left click together to pop up larger image"
       >
         {/* Edhrec Stats */}
-        {isCommanderDeck && !hasCommander && /Legendary/i.test(card.type_line) && (
+        {isCommanderDeck && !hasCommander && /Legendary/i.test(card.type_line || '') && (
           <div className="absolute top-1.5 right-1.5 z-10">
             <CommanderDeckCount commanderName={oracleStatsName} />
           </div>
@@ -267,7 +268,7 @@ const SearchCardTileInner: React.FC<SearchCardTileProps> = ({
         </div>
 
         <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span className="truncate max-w-[90px]">{displayTypeLine?.split('—')[0]}</span>
+          <span className="truncate max-w-[90px]">{typeof displayTypeLine === 'string' ? displayTypeLine.split('—')[0] : ''}</span>
           <ManaCostBadge manaCost={displayManaCost} size="sm" />
         </div>
 

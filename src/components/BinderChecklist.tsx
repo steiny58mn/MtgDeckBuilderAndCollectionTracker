@@ -539,8 +539,10 @@ export const BinderChecklist: React.FC<BinderChecklistProps> = ({
   }, [storageKey]);
 
   const getOracleLookupKey = useCallback((c: any) => {
+    if (!c) return '';
     const oracleOrName = getCardNames(c).oracleName || c?.name || '';
-    return normalizeCardQuotes(oracleOrName.split(' // ')[0].replace(/\s*[([].*?[)\]]/g, ''))
+    const safeName = typeof oracleOrName === 'string' ? oracleOrName : '';
+    return normalizeCardQuotes(safeName.split(' // ')[0].replace(/\s*[([].*?[)\]]/g, ''))
       .trim()
       .toLowerCase();
   }, []);

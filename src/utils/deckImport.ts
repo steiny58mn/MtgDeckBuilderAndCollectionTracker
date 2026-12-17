@@ -101,12 +101,13 @@ export interface ParsedDeckImport {
  * Strips HTML tags if HTML table from Excel was pasted
  */
 function cleanHtml(raw: string): string {
-  if (!raw.includes('<table') && !raw.includes('<tr')) {
-    return raw;
+  const safeRaw = typeof raw === 'string' ? raw : '';
+  if (!safeRaw.includes('<table') && !safeRaw.includes('<tr')) {
+    return safeRaw;
   }
   // Simple table row to TSV extractor
-  const rowMatches = raw.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) || [];
-  if (rowMatches.length === 0) return raw;
+  const rowMatches = safeRaw.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) || [];
+  if (rowMatches.length === 0) return safeRaw;
 
   const lines: string[] = [];
   for (const row of rowMatches) {
@@ -132,13 +133,14 @@ function cleanHtml(raw: string): string {
  * 1. Parser for BBCode (MTGNexus)
  */
 export function parseBBCode(content: string): ParsedDeckImport {
-  const lines = content.split('\n');
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split('\n');
   let deckName: string | undefined;
   const cards: ParsedImportCard[] = [];
   let currentCategory: DeckCategory = 'main';
 
   // Check [deck=Deck Name]
-  const titleMatch = content.match(/\[deck=([^\]]+)\]/i);
+  const titleMatch = safeContent.match(/\[deck=([^\]]+)\]/i);
   if (titleMatch) {
     deckName = titleMatch[1].trim();
   }
@@ -214,7 +216,8 @@ export function parseBBCode(content: string): ParsedDeckImport {
  * 2. Parser for TappedOut
  */
 export function parseTappedOut(content: string): ParsedDeckImport {
-  const lines = content.split('\n');
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split('\n');
   const cards: ParsedImportCard[] = [];
   let currentCategory: DeckCategory = 'main';
 
@@ -300,7 +303,8 @@ export function parseTappedOut(content: string): ParsedDeckImport {
  * 3. Parser for Moxfield
  */
 export function parseMoxfield(content: string): ParsedDeckImport {
-  const lines = content.split('\n');
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split('\n');
   const cards: ParsedImportCard[] = [];
   let currentCategory: DeckCategory = 'main';
 
@@ -378,11 +382,12 @@ export function parseMoxfield(content: string): ParsedDeckImport {
  * 4. Parser for Magic Online (MTGO text & .dek XML)
  */
 export function parseMTGO(content: string): ParsedDeckImport {
+  const safeContent = typeof content === 'string' ? content : '';
   const cards: ParsedImportCard[] = [];
 
   // Check if .dek XML
-  if (content.includes('<Deck') || content.includes('<Cards')) {
-    const cardMatches = content.match(/<Cards[^>]+>/gi) || [];
+  if (safeContent.includes('<Deck') || safeContent.includes('<Cards')) {
+    const cardMatches = safeContent.match(/<Cards[^>]+>/gi) || [];
     for (const tag of cardMatches) {
       const nameMatch = tag.match(/Name="([^"]+)"/i);
       const qtyMatch = tag.match(/Quantity="([^"]+)"/i);
@@ -414,7 +419,7 @@ export function parseMTGO(content: string): ParsedDeckImport {
   }
 
   // Plain MTGO Text list
-  const lines = content.split('\n');
+  const lines = safeContent.split('\n');
   let currentCategory: DeckCategory = 'main';
 
   for (const rawLine of lines) {
@@ -455,7 +460,8 @@ export function parseMTGO(content: string): ParsedDeckImport {
  * 5. Parser for Archidekt
  */
 export function parseArchidekt(content: string): ParsedDeckImport {
-  const lines = content.split('\n');
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split('\n');
   const cards: ParsedImportCard[] = [];
   let currentCategory: DeckCategory = 'main';
 
@@ -528,7 +534,8 @@ export function parseArchidekt(content: string): ParsedDeckImport {
  * 6. Parser for CSV Data
  */
 export function parseCSV(content: string): ParsedDeckImport {
-  const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
     return { detectedFormat: 'csv', cards: [] };
   }
@@ -665,7 +672,8 @@ export function parseCSV(content: string): ParsedDeckImport {
  * 7. Parser for Plain Text / Arena
  */
 export function parsePlainText(content: string): ParsedDeckImport {
-  const lines = content.split('\n');
+  const safeContent = typeof content === 'string' ? content : '';
+  const lines = safeContent.split('\n');
   let currentCategory: DeckCategory = 'main';
   const cards: ParsedImportCard[] = [];
 
@@ -733,7 +741,7 @@ export function parsePlainText(content: string): ParsedDeckImport {
  * 8. Parser for Excel TSV / Spreadsheet tables
  */
 export function parseExcelTSV(content: string): ParsedDeckImport {
-  const clean = cleanHtml(content);
+  const clean = cleanHtml(typeof content === 'string' ? content : '');
   const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
     return { detectedFormat: 'excel', cards: [] };
@@ -795,7 +803,7 @@ export function parseExcelTSV(content: string): ParsedDeckImport {
  * Auto-detect input format and parse
  */
 export function autoDetectFormat(raw: string): ExportFormatKey {
-  const text = raw.trim();
+  const text = typeof raw === 'string' ? raw.trim() : '';
 
   // MTGO XML
   if (text.includes('<Deck') || text.includes('<Cards CatID=')) {
@@ -840,34 +848,35 @@ export function autoDetectFormat(raw: string): ExportFormatKey {
  * Universal deck import parser
  */
 export function parseDeckImport(content: string, formatHint: ExportFormatKey | 'auto' = 'auto'): ParsedDeckImport {
-  const chosenFormat = formatHint === 'auto' ? autoDetectFormat(content) : formatHint;
+  const safeContent = typeof content === 'string' ? content : '';
+  const chosenFormat = formatHint === 'auto' ? autoDetectFormat(safeContent) : formatHint;
 
   let result: ParsedDeckImport;
   switch (chosenFormat) {
     case 'bbcode':
-      result = parseBBCode(content);
+      result = parseBBCode(safeContent);
       break;
     case 'tappedout':
-      result = parseTappedOut(content);
+      result = parseTappedOut(safeContent);
       break;
     case 'moxfield':
-      result = parseMoxfield(content);
+      result = parseMoxfield(safeContent);
       break;
     case 'mtgo':
-      result = parseMTGO(content);
+      result = parseMTGO(safeContent);
       break;
     case 'archidekt':
-      result = parseArchidekt(content);
+      result = parseArchidekt(safeContent);
       break;
     case 'csv':
-      result = parseCSV(content);
+      result = parseCSV(safeContent);
       break;
     case 'excel':
-      result = parseExcelTSV(content);
+      result = parseExcelTSV(safeContent);
       break;
     case 'text':
     default:
-      result = parsePlainText(content);
+      result = parsePlainText(safeContent);
       break;
   }
 

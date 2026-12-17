@@ -631,7 +631,7 @@ const CANONICAL_CROSSOVER_PAIRS: CrossoverNamePair[] = (() => {
 })();
 
 const normalizeLooseSearchToken = (val: string): string =>
-  val
+  (typeof val === 'string' ? val : '')
     .toLowerCase()
     .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`'"]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
@@ -639,6 +639,7 @@ const normalizeLooseSearchToken = (val: string): string =>
     .trim();
 
 export function findMatchingCrossoverPairs(query: string): CrossoverNamePair[] {
+  if (!query || typeof query !== 'string') return [];
   const clean = query.trim().replace(/^!["']?|["']?$/g, '').trim();
   const looseQuery = normalizeLooseSearchToken(clean);
   if (!looseQuery || looseQuery.length < 2) return [];
@@ -763,12 +764,13 @@ export function getCardNames(card: any): CardNames {
     };
   }
 
-  const rawName = (card.name || card.Name || '').trim();
-  const setCode = (card.set || card.Set || card.set_code || '').trim().toLowerCase();
-  const collectorNum = String(card.collectorNumber || card.collector_number || card.CollectorNumber || '').trim();
+  const safeStr = (val: any): string => (typeof val === 'string' ? val.trim() : '');
+  const rawName = safeStr(card.name) || safeStr(card.Name);
+  const setCode = (safeStr(card.set) || safeStr(card.Set) || safeStr(card.set_code)).toLowerCase();
+  const collectorNum = String(card.collectorNumber ?? card.collector_number ?? card.CollectorNumber ?? '').trim();
 
   // Check specific Scryfall ID (single-title Universes Beyond printings)
-  const scryId = String(card.scryfallId || card.scryfall_id || card.id || '').trim().toLowerCase();
+  const scryId = String(card.scryfallId ?? card.scryfall_id ?? card.id ?? '').trim().toLowerCase();
   if (scryId && SPECIFIC_SCRYFALL_ID_MAP[scryId]) {
     const specific = SPECIFIC_SCRYFALL_ID_MAP[scryId];
     return {
@@ -801,27 +803,23 @@ export function getCardNames(card: any): CardNames {
 
   // Separate Scryfall `flavor_name` (cards WITH a printed Magic-name subtitle bar, e.g. SLD #1040 "The Ball" / "Fellwar Stone")
   // from `printed_name` (cards printed with ONLY ONE title, e.g. SLD #428 "E. Honda, Sumo Champion").
-  const face0Flavor = (card.card_faces?.[0]?.flavor_name || card.card_faces?.[0]?.flavorName || '').trim();
-  const face1Flavor = (card.card_faces?.[1]?.flavor_name || card.card_faces?.[1]?.flavorName || '').trim();
+  const face0Flavor = safeStr(card.card_faces?.[0]?.flavor_name) || safeStr(card.card_faces?.[0]?.flavorName);
+  const face1Flavor = safeStr(card.card_faces?.[1]?.flavor_name) || safeStr(card.card_faces?.[1]?.flavorName);
   const combinedFaceFlavor = face0Flavor && face1Flavor ? `${face0Flavor} // ${face1Flavor}` : face0Flavor;
-  const explicitFlavor = (
-    card.flavor_name ||
-    card.flavorName ||
-    card.FlavorName ||
-    combinedFaceFlavor ||
-    ''
-  ).trim();
+  const explicitFlavor =
+    safeStr(card.flavor_name) ||
+    safeStr(card.flavorName) ||
+    safeStr(card.FlavorName) ||
+    combinedFaceFlavor;
 
-  const face0Printed = (card.card_faces?.[0]?.printed_name || card.card_faces?.[0]?.printedName || '').trim();
-  const face1Printed = (card.card_faces?.[1]?.printed_name || card.card_faces?.[1]?.printedName || '').trim();
+  const face0Printed = safeStr(card.card_faces?.[0]?.printed_name) || safeStr(card.card_faces?.[0]?.printedName);
+  const face1Printed = safeStr(card.card_faces?.[1]?.printed_name) || safeStr(card.card_faces?.[1]?.printedName);
   const combinedFacePrinted = face0Printed && face1Printed ? `${face0Printed} // ${face1Printed}` : face0Printed;
-  const explicitPrinted = (
-    card.printed_name ||
-    card.printedName ||
-    card.PrintedName ||
-    combinedFacePrinted ||
-    ''
-  ).trim();
+  const explicitPrinted =
+    safeStr(card.printed_name) ||
+    safeStr(card.printedName) ||
+    safeStr(card.PrintedName) ||
+    combinedFacePrinted;
 
   const rawLower = rawName.toLowerCase();
   const rawFrontLower = rawLower.split(/\s*\/\/\s*/)[0].trim();
@@ -967,7 +965,7 @@ export function getAllCardMatchNames(card: any): string[] {
   const result = new Set<string>();
 
   const addVariants = (str: string) => {
-    if (!str) return;
+    if (!str || typeof str !== 'string') return;
     const lower = str.toLowerCase().trim();
     if (!lower) return;
     result.add(lower);

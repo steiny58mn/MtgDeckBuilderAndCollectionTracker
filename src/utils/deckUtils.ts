@@ -1,12 +1,15 @@
 export function detectCardManaProduction(card: DeckCard, commanderColors: string[] = ['W', 'U', 'B', 'R', 'G']): string[] {
+  if (!card) return [];
   const rawProduced = (card as any).produced_mana || (card as any).producedMana;
   if (Array.isArray(rawProduced) && rawProduced.length > 0) {
-    return Array.from(new Set(rawProduced.map((c: string) => c.toUpperCase())));
+    return Array.from(new Set(rawProduced.filter((c: any): c is string => typeof c === 'string').map((c) => c.toUpperCase())));
   }
 
-  const name = (card.name || '').toLowerCase();
-  const typeLine = (card.type_line || (card as any).typeLine || '').toLowerCase();
-  const oracleText = (card.oracle_text || (card as any).oracleText || '').toLowerCase();
+  const name = (typeof card.name === 'string' ? card.name : '').toLowerCase();
+  const rawTypeLine = card.type_line || (card as any).typeLine;
+  const typeLine = (typeof rawTypeLine === 'string' ? rawTypeLine : '').toLowerCase();
+  const rawOracle = card.oracle_text || (card as any).oracleText;
+  const oracleText = (typeof rawOracle === 'string' ? rawOracle : '').toLowerCase();
 
   const isLand = isCardLand(card);
   const isManaProducer = isLand || oracleText.includes('add ') || oracleText.includes('{t}: add');
@@ -212,13 +215,13 @@ export function hasBasicSupertype(card: {
   }
 
   // 3. Check type_line / typeLine / type / TypeLine
-  const typeLine = (
+  const rawTypeLine =
     card.type_line ||
     (card as any).typeLine ||
     (card as any).TypeLine ||
     (card as any).type ||
-    ''
-  ).trim();
+    '';
+  const typeLine = (typeof rawTypeLine === 'string' ? rawTypeLine : '').trim();
 
   if (typeLine) {
     // Check for the "Basic" supertype word anywhere in type line or before the subtype dash
@@ -234,7 +237,8 @@ export function hasBasicSupertype(card: {
       if (face?.name && isBasicLandName(face.name)) {
         return true;
       }
-      const faceType = (face?.type_line || face?.typeLine || face?.TypeLine || face?.type || '').trim();
+      const rawFaceType = face?.type_line || face?.typeLine || face?.TypeLine || face?.type || '';
+      const faceType = (typeof rawFaceType === 'string' ? rawFaceType : '').trim();
       if (faceType && /\bBasic\b/i.test(faceType)) {
         return true;
       }
@@ -278,10 +282,12 @@ export interface CrossDeckUsage {
 export function buildCrossDeckUsageMap(decks: Deck[]): Map<string, CrossDeckUsage> {
   const map = new Map<string, CrossDeckUsage>();
   (decks || []).forEach((d) => {
+    if (!d) return;
     // Archived decks remain accessible but do not claim copies or count against in-use totals
     if (d.isArchived) return;
     (d.cards || []).forEach((c) => {
-      const cat = (c.category || 'main').toLowerCase();
+      if (!c) return;
+      const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
       // Maybeboard is not part of the active deck and does not claim collection copies
       if (cat === 'maybeboard') return;
       // Basic lands have unlimited availability and should not trigger in-use warnings
@@ -351,16 +357,17 @@ export function buildCollectionLookup(
     if (c.scryfallId) {
       idMap.set(c.scryfallId, (idMap.get(c.scryfallId) || 0) + qty);
     }
-    const setCode = (c.set || '').toLowerCase().trim();
-    const colNum = (c.collectorNumber || c.collector_number || '').toString().trim().toLowerCase();
+    const setCode = (typeof c.set === 'string' ? c.set : '').toLowerCase().trim();
+    const colNum = String(c.collectorNumber ?? c.collector_number ?? '').trim().toLowerCase();
     if (setCode && colNum) {
       const setKey = `${setCode}:${colNum}`;
       setNumberMap.set(setKey, (setNumberMap.get(setKey) || 0) + qty);
     }
-    let rawName = (c.name || (c as any).printed_name || (c as any).card_name || '').toLowerCase().trim();
+    const candidateName = c.name || (c as any).printed_name || (c as any).card_name || '';
+    let rawName = (typeof candidateName === 'string' ? candidateName : '').toLowerCase().trim();
     if (!rawName && c.scryfallId && cardCacheLookup) {
       const cached = cardCacheLookup(c.scryfallId);
-      if (cached?.name) rawName = cached.name.toLowerCase().trim();
+      if (typeof cached?.name === 'string' && cached.name) rawName = cached.name.toLowerCase().trim();
     }
     if (!rawName) return;
 
@@ -401,8 +408,8 @@ export function buildCollectionLookup(
       if (cardId && idMap.has(cardId)) {
         return idMap.get(cardId)!;
       }
-      const setCode = (card.set || '').toLowerCase().trim();
-      const colNum = (card.collectorNumber || card.collector_number || '').toString().trim().toLowerCase();
+      const setCode = (typeof card.set === 'string' ? card.set : '').toLowerCase().trim();
+      const colNum = String(card.collectorNumber ?? card.collector_number ?? '').trim().toLowerCase();
       if (setCode && colNum) {
         const setKey = `${setCode}:${colNum}`;
         if (setNumberMap.has(setKey)) {
@@ -415,16 +422,17 @@ export function buildCollectionLookup(
     // Version-agnostic lookup: check total copies across all printings by name/tokens
     let maxFound = 0;
 
-    let cardName = typeof card === 'string' ? card : (card.name || (card as any).printed_name || (card as any).card_name || '');
+    const rawCardName = typeof card === 'string' ? card : (card.name || (card as any).printed_name || (card as any).card_name || '');
+    let cardName = typeof rawCardName === 'string' ? rawCardName : '';
     if (!cardName && typeof card === 'object') {
       const cardId = card.scryfallId || (card as any).id;
       if (cardId && cardCacheLookup) {
         const cached = cardCacheLookup(cardId);
-        if (cached?.name) cardName = cached.name;
+        if (typeof cached?.name === 'string' && cached.name) cardName = cached.name;
       }
     }
 
-    if (cardName) {
+    if (cardName && typeof cardName === 'string') {
       const tokens = getAllCardMatchNames(typeof card === 'object' ? card : { name: cardName });
       for (const token of tokens) {
         if (nameMap.has(token)) {
@@ -464,8 +472,8 @@ export function buildCollectionLookup(
       if (cardId && idMap.has(cardId)) {
         maxFound = Math.max(maxFound, idMap.get(cardId)!);
       }
-      const setCode = (card.set || '').toLowerCase().trim();
-      const colNum = (card.collectorNumber || card.collector_number || '').toString().trim().toLowerCase();
+      const setCode = (typeof card.set === 'string' ? card.set : '').toLowerCase().trim();
+      const colNum = String(card.collectorNumber ?? card.collector_number ?? '').trim().toLowerCase();
       if (setCode && colNum) {
         const setKey = `${setCode}:${colNum}`;
         if (setNumberMap.has(setKey)) {
@@ -510,8 +518,12 @@ export function calculateDeckCompletion(
   let missingPrice = 0;
   const missingList: Array<{ card: DeckCard; missingQty: number }> = [];
 
-  const cards = deck.cards || [];
-  const commanderName = (deck.commanderName || '').trim().toLowerCase();
+  if (!deck) {
+    return { owned, total, pct: 0, unownedCardsCount, missingList, missingPrice };
+  }
+
+  const cards = Array.isArray(deck.cards) ? deck.cards : [];
+  const commanderName = (typeof deck.commanderName === 'string' ? deck.commanderName : '').trim().toLowerCase();
   const commanderId = deck.commanderId || '';
   const commanderParts = commanderName ? commanderName.split(/\s*\/\/\s*/).map((p) => p.trim()) : [];
 
@@ -521,8 +533,9 @@ export function calculateDeckCompletion(
   const allocatedCopiesMap = new Map<string, number>();
 
   cards.forEach((c) => {
-    const cat = (c.category || 'main').toLowerCase();
-    const cName = (c.name || '').trim().toLowerCase();
+    if (!c) return;
+    const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
+    const cName = (typeof c.name === 'string' ? c.name : '').trim().toLowerCase();
     const cleanCName = normalizeCardQuotes(cName.split('//')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/#?\s*\b\d+[a-z]?\b.*$/i, '')).trim().toLowerCase();
     const cleanCmdrName = normalizeCardQuotes(commanderName.split('//')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/#?\s*\b\d+[a-z]?\b.*$/i, '')).trim().toLowerCase();
 
@@ -552,7 +565,8 @@ export function calculateDeckCompletion(
     total += qty;
     mainAndCmdrTotal += qty;
     const inCol = getOwnedQty(c);
-    const cardKey = (getCardNames(c).oracleName || c.name || '').trim().toLowerCase();
+    const oracleName = getCardNames(c).oracleName;
+    const cardKey = (typeof oracleName === 'string' && oracleName ? oracleName : (typeof c.name === 'string' ? c.name : '')).trim().toLowerCase();
     const alreadyAllocated = allocatedCopiesMap.get(cardKey) || 0;
     const available = Math.max(0, inCol - alreadyAllocated);
     const ownedCopies = Math.min(qty, available);
@@ -616,7 +630,7 @@ export function calculateDeckCompletion(
 }
 
 export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): DeckStats {
-  const cards = deck.cards || [];
+  const cards = Array.isArray(deck?.cards) ? deck.cards : [];
 
   let totalCards = 0;
   let mainboardCount = 0;
@@ -643,6 +657,7 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
   };
 
   cards.forEach((card) => {
+    if (!card) return;
     const qty = card.quantity || 1;
     totalCards += qty;
 
@@ -668,7 +683,7 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
       }
 
       // Parse color pips in mana_cost, e.g. {2}{U}{U}{B}
-      if (card.mana_cost) {
+      if (typeof card.mana_cost === 'string' && card.mana_cost) {
         const symbols = card.mana_cost.match(/\{[A-Z0-9/]+\}/g) || [];
         symbols.forEach((sym) => {
           if (sym.includes('W')) colorPips.W += qty;
@@ -711,30 +726,31 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
   const cardNameCounts: Record<string, number> = {};
 
   // Extract Commander identity if Commander format
-  const commanderInfo = deck.format === 'commander' ? getDeckCommander(deck) : null;
+  const commanderInfo = deck?.format === 'commander' ? getDeckCommander(deck) : null;
 
   cards.forEach((c) => {
+    if (!c) return;
     if (c.category === 'main' || c.category === 'commander') {
       const isUnlimited = canHaveAnyNumberOfCopies(c);
-      const cleanName = c.name.split(' // ')[0].trim();
-      cardNameCounts[cleanName] = (cardNameCounts[cleanName] || 0) + c.quantity;
+      const cleanName = (typeof c.name === 'string' ? c.name : '').split(' // ')[0].trim();
+      cardNameCounts[cleanName] = (cardNameCounts[cleanName] || 0) + (c.quantity || 1);
 
       if (!isUnlimited) {
-        if (deck.format === 'commander' && cardNameCounts[cleanName] > 1) {
+        if (deck?.format === 'commander' && cardNameCounts[cleanName] > 1) {
           illegalCards.push(`${cleanName} exceeds Commander singleton limit (1 copy allowed)`);
-        } else if (deck.format !== 'commander' && cardNameCounts[cleanName] > 4) {
+        } else if (deck?.format !== 'commander' && cardNameCounts[cleanName] > 4) {
           illegalCards.push(`${cleanName} exceeds format playset limit (maximum 4 copies)`);
         }
       }
 
       // Check commander color identity legality for each non-commander card
-      if (deck.format === 'commander' && commanderInfo?.hasCommander && c.category !== 'commander') {
-        const cardIdentity = (c.color_identity && c.color_identity.length > 0)
+      if (deck?.format === 'commander' && commanderInfo?.hasCommander && c.category !== 'commander') {
+        const cardIdentity = (Array.isArray(c.color_identity) && c.color_identity.length > 0)
           ? c.color_identity
-          : (c.colors || []);
+          : (Array.isArray(c.colors) ? c.colors : []);
         
         const illegalColors = cardIdentity.filter(
-          (col) => !commanderInfo.colorIdentity.includes(col.toUpperCase())
+          (col) => typeof col === 'string' && !commanderInfo.colorIdentity.includes(col.toUpperCase())
         );
 
         if (illegalColors.length > 0) {
@@ -746,11 +762,11 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
     }
   });
 
-  if (deck.format === 'commander') {
-    const commanderCards = cards.filter((c) => c.category === 'commander');
+  if (deck?.format === 'commander') {
+    const commanderCards = cards.filter((c) => c?.category === 'commander');
     const commanderQty = commanderCards.reduce((s, c) => s + (c.quantity || 1), 0);
     const nonCommanderMainQty = cards
-      .filter((c) => c.category === 'main')
+      .filter((c) => c?.category === 'main')
       .reduce((s, c) => s + (c.quantity || 1), 0);
 
     if (commanderCards.length === 0) {
@@ -769,7 +785,7 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
         illegalCards.push(`Commander decks must have exactly 100 cards total (Current: ${totalCommanderDeckSize})`);
       }
     }
-  } else if (deck.format !== 'casual' && mainboardCount < 60) {
+  } else if (deck && deck.format !== 'casual' && mainboardCount < 60) {
     illegalCards.push(`Constructed decks require at least 60 mainboard cards (Current: ${mainboardCount})`);
   }
 
@@ -792,10 +808,11 @@ export function calculateDeckStats(deck: Deck, scope: 'main' | 'all' = 'main'): 
  * Exports deck to Arena/Text list format
  */
 export function exportDeckToText(deck: Deck): string {
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
-  const mainCards = deck.cards.filter((c) => c.category === 'main');
-  const sideCards = deck.cards.filter((c) => c.category === 'sideboard');
-  const maybeCards = deck.cards.filter((c) => c.category === 'maybeboard');
+  if (!deck || !Array.isArray(deck.cards)) return '';
+  const commanderCards = deck.cards.filter((c) => c?.category === 'commander');
+  const mainCards = deck.cards.filter((c) => c?.category === 'main');
+  const sideCards = deck.cards.filter((c) => c?.category === 'sideboard');
+  const maybeCards = deck.cards.filter((c) => c?.category === 'maybeboard');
 
   const lines: string[] = [];
 
@@ -835,6 +852,7 @@ export function exportDeckToText(deck: Deck): string {
  * Parses a simple text decklist line by line
  */
 export function parseTextDecklist(text: string): { quantity: number; name: string; category: 'main' | 'sideboard' | 'commander' }[] {
+  if (!text || typeof text !== 'string') return [];
   const lines = text.split('\n');
   let currentCategory: 'main' | 'sideboard' | 'commander' = 'main';
   const results: { quantity: number; name: string; category: 'main' | 'sideboard' | 'commander' }[] = [];
@@ -889,11 +907,14 @@ export function parseTextDecklist(text: string): { quantity: number; name: strin
 export const WUBRG_ORDER = ['W', 'U', 'B', 'R', 'G'];
 
 export function sortWUBRG(colors: string[]): string[] {
-  return [...colors].sort((a, b) => {
-    const idxA = WUBRG_ORDER.indexOf(a.toUpperCase());
-    const idxB = WUBRG_ORDER.indexOf(b.toUpperCase());
-    return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
-  });
+  if (!Array.isArray(colors)) return [];
+  return colors
+    .filter((c): c is string => typeof c === 'string')
+    .sort((a, b) => {
+      const idxA = WUBRG_ORDER.indexOf(a.toUpperCase());
+      const idxB = WUBRG_ORDER.indexOf(b.toUpperCase());
+      return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
+    });
 }
 
 /**
@@ -910,7 +931,7 @@ export function getCardFrontTypeLine(card?: {
 } | null): string {
   if (!card) return '';
 
-  const cardName = card.name || (card as any).card_name || (card as any).cardName || '';
+  const cardName = String(card.name || (card as any).card_name || (card as any).cardName || '');
 
   // 1. Authoritative check for Conspiracies (all 25 MTG conspiracy cards)
   if (isConspiracyCardName(cardName)) {
@@ -930,7 +951,8 @@ export function getCardFrontTypeLine(card?: {
   // 3. Front face of card_faces (ignore invalid types)
   let fallbackFrontType = '';
   if (Array.isArray(card.card_faces) && card.card_faces.length > 0) {
-    const faceType = (card.card_faces[0]?.type_line || (card.card_faces[0] as any)?.type || '').toLowerCase().trim();
+    const rawFaceType = card.card_faces[0]?.type_line || (card.card_faces[0] as any)?.type || '';
+    const faceType = (typeof rawFaceType === 'string' ? rawFaceType : '').toLowerCase().trim();
     if (!isInvalidCardType(faceType)) {
       if (!isBareStrippedCardType(faceType, cardName)) {
         return faceType;
@@ -940,7 +962,8 @@ export function getCardFrontTypeLine(card?: {
   }
 
   // 4. Card top-level type line (ignore invalid types)
-  let raw = (card.type_line || (card as any).typeLine || (card as any).type || '').toLowerCase().trim();
+  const rawTypeCandidate = card.type_line || (card as any).typeLine || (card as any).type || '';
+  let raw = (typeof rawTypeCandidate === 'string' ? rawTypeCandidate : '').toLowerCase().trim();
   if (isInvalidCardType(raw)) {
     raw = '';
   }
@@ -953,7 +976,7 @@ export function getCardFrontTypeLine(card?: {
     // Check if fullTypeCacheLookup knows a Legendary / supertype upgrade (e.g. "Creature — Foo" missing "Legendary")
     if (fullTypeCacheLookup && cardName && !raw.includes('legendary')) {
       const fullCached = fullTypeCacheLookup(cardName, (card as any).scryfallId || (card as any).id);
-      if (fullCached && !isInvalidCardType(fullCached)) {
+      if (typeof fullCached === 'string' && !isInvalidCardType(fullCached)) {
         const fullFront = fullCached.toLowerCase().split(/\s*\/\/\s*/)[0].trim();
         if (fullFront.includes('legendary') || fullFront.includes('—')) {
           return fullFront;
@@ -967,7 +990,7 @@ export function getCardFrontTypeLine(card?: {
   const cardId = (card as any).scryfallId || (card as any).id;
   if (fullTypeCacheLookup && (cardName || cardId)) {
     const fullCached = fullTypeCacheLookup(cardName, cardId);
-    if (fullCached && !isInvalidCardType(fullCached)) {
+    if (typeof fullCached === 'string' && !isInvalidCardType(fullCached)) {
       const fullFront = fullCached.toLowerCase().split(/\s*\/\/\s*/)[0].trim();
       if (fullFront) return fullFront;
     }
@@ -983,12 +1006,14 @@ export function getCardFrontTypeLine(card?: {
       (canonical ? cardCacheLookup(canonical) : null);
     if (cached && cached !== card) {
       if (Array.isArray(cached.card_faces) && cached.card_faces.length > 0) {
-        const cFaceType = (cached.card_faces[0]?.type_line || (cached.card_faces[0] as any)?.type || '').toLowerCase().trim();
+        const rawCFaceType = cached.card_faces[0]?.type_line || (cached.card_faces[0] as any)?.type || '';
+        const cFaceType = (typeof rawCFaceType === 'string' ? rawCFaceType : '').toLowerCase().trim();
         if (!isInvalidCardType(cFaceType) && !isBareStrippedCardType(cFaceType, cardName)) {
           return cFaceType;
         }
       }
-      const cType = (cached.type_line || cached.typeLine || cached.type || '').toLowerCase().trim();
+      const rawCType = cached.type_line || cached.typeLine || cached.type || '';
+      const cType = (typeof rawCType === 'string' ? rawCType : '').toLowerCase().trim();
       if (!isInvalidCardType(cType)) {
         const cFront = cType.split(/\s*\/\/\s*/)[0].trim();
         if (!isBareStrippedCardType(cFront, cardName)) {
@@ -1040,10 +1065,12 @@ export function isSplitLayoutCard(
     manaCost?: string;
     backImageUrl?: string;
     card_faces?: Array<{ image_uris?: any; type_line?: string }>;
-  },
+  } | null | undefined,
   cached?: any
 ): boolean {
-  const layout = (card.layout || cached?.layout || '').toLowerCase();
+  if (!card) return false;
+  const rawLayout = card.layout || cached?.layout || '';
+  const layout = (typeof rawLayout === 'string' ? rawLayout : '').toLowerCase();
   if (layout === 'split') return true;
   if (
     layout === 'transform' ||
@@ -1170,6 +1197,30 @@ export function getCardEffectiveColors(card: {
     /^devoid\b/im.test(oracleText) ||
     /\bdevoid\s*\(/i.test(oracleText);
   if (hasDevoid) {
+    let devoidManaCost = isSplit
+      ? card.mana_cost ||
+        card.manaCost ||
+        ((card.card_faces || []).map((f) => f?.mana_cost || '').filter(Boolean).join(' // ')) ||
+        cached?.mana_cost ||
+        ((cached?.card_faces as any[]) || []).map((f) => f?.mana_cost || '').filter(Boolean).join(' // ') ||
+        ''
+      : card.mana_cost ||
+        card.manaCost ||
+        card.card_faces?.[0]?.mana_cost ||
+        cached?.mana_cost ||
+        cached?.card_faces?.[0]?.mana_cost ||
+        '';
+    devoidManaCost = String(devoidManaCost || '');
+    if (!isSplit && devoidManaCost.includes('//')) {
+      devoidManaCost = devoidManaCost.split('//')[0];
+    }
+    const devoidPips = devoidManaCost ? devoidManaCost.match(/[WUBRG]/gi) || [] : [];
+    if (devoidPips.length > 0) {
+      return sortWUBRG(Array.from(new Set(devoidPips.map((p) => p.toUpperCase()))));
+    }
+    if (Array.isArray(card.colors) && card.colors.length > 0) {
+      return sortWUBRG(card.colors);
+    }
     return [];
   }
 
@@ -1184,11 +1235,12 @@ export function getCardEffectiveColors(card: {
     if (isSplit) {
       const splitColors = new Set<string>();
       for (const face of faces) {
+        if (!face) continue;
         if (Array.isArray(face.colors) && face.colors.length > 0) {
-          face.colors.forEach((col: string) => splitColors.add(col.toUpperCase()));
+          face.colors.forEach((col: any) => { if (typeof col === 'string') splitColors.add(col.toUpperCase()); });
         } else if (Array.isArray(face.color_indicator) && face.color_indicator.length > 0) {
-          face.color_indicator.forEach((col: string) => splitColors.add(col.toUpperCase()));
-        } else if (face.mana_cost) {
+          face.color_indicator.forEach((col: any) => { if (typeof col === 'string') splitColors.add(col.toUpperCase()); });
+        } else if (typeof face.mana_cost === 'string' && face.mana_cost) {
           const pips = face.mana_cost.match(/[WUBRG]/gi);
           if (pips) {
             pips.forEach((p: string) => splitColors.add(p.toUpperCase()));
@@ -1200,23 +1252,25 @@ export function getCardEffectiveColors(card: {
       }
     } else {
       const front = faces[0];
-      if (Array.isArray(front.colors) && front.colors.length > 0) {
-        return sortWUBRG(front.colors);
-      }
-      if (Array.isArray(front.color_indicator) && front.color_indicator.length > 0) {
-        return sortWUBRG(front.color_indicator);
-      }
-      if (front.mana_cost) {
-        const pips = front.mana_cost.match(/[WUBRG]/gi);
-        if (pips && pips.length > 0) {
-          return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
+      if (front) {
+        if (Array.isArray(front.colors) && front.colors.length > 0) {
+          return sortWUBRG(front.colors);
         }
-      }
-      const frontFaceType = (front.type_line || '').toLowerCase();
-      const isFrontLand = frontFaceType.includes('land') || (card.name && isBasicLandName(card.name));
-      const isFrontArtifact = frontFaceType.includes('artifact');
-      if (isFrontLand || isFrontArtifact || Array.isArray(front.colors)) {
-        return [];
+        if (Array.isArray(front.color_indicator) && front.color_indicator.length > 0) {
+          return sortWUBRG(front.color_indicator);
+        }
+        if (typeof front.mana_cost === 'string' && front.mana_cost) {
+          const pips = front.mana_cost.match(/[WUBRG]/gi);
+          if (pips && pips.length > 0) {
+            return sortWUBRG(Array.from(new Set(pips.map((p) => p.toUpperCase()))));
+          }
+        }
+        const frontFaceType = (typeof front.type_line === 'string' ? front.type_line : '').toLowerCase();
+        const isFrontLand = frontFaceType.includes('land') || (card.name && isBasicLandName(card.name));
+        const isFrontArtifact = frontFaceType.includes('artifact');
+        if (isFrontLand || isFrontArtifact || Array.isArray(front.colors)) {
+          return [];
+        }
       }
     }
   }
@@ -1240,6 +1294,7 @@ export function getCardEffectiveColors(card: {
       ((cached?.card_faces as any[]) || []).map((f) => f?.mana_cost || '').filter(Boolean).join(' // ') ||
       ''
     : card.mana_cost || card.manaCost || cached?.mana_cost || cached?.card_faces?.[0]?.mana_cost || '';
+  manaCostToParse = String(manaCostToParse || '');
   if (!isSplit && manaCostToParse.includes('//')) {
     manaCostToParse = manaCostToParse.split('//')[0];
   }
@@ -1400,18 +1455,18 @@ export function getDeckCommander(deck?: Deck | null): {
   colorIdentity: string[];
   hasCommander: boolean;
 } {
-  if (!deck) {
+  if (!deck || !Array.isArray(deck.cards)) {
     return {
       commanderCard: null,
       commanderCards: [],
-      commanderName: null,
-      commanderArtUrl: null,
-      colorIdentity: [],
+      commanderName: deck?.commanderName || null,
+      commanderArtUrl: deck?.commanderArtUrl || null,
+      colorIdentity: Array.isArray(deck?.commanderColorIdentity) ? sortWUBRG(deck.commanderColorIdentity) : [],
       hasCommander: false,
     };
   }
 
-  const commanderCards = deck.cards.filter((c) => c.category === 'commander');
+  const commanderCards = deck.cards.filter((c) => c?.category === 'commander');
   const hasCommander = commanderCards.length > 0;
 
   let rawIdentity: string[] = [];
@@ -1463,10 +1518,11 @@ export function isCardLegalInCommander(
     type_line?: string;
     mana_cost?: string;
     legalities?: Record<string, string>;
-  },
+  } | null | undefined,
   commanderColorIdentity: string[],
   options?: { allowBanned?: boolean }
 ): { isLegal: boolean; reason?: string; isBanned?: boolean } {
+  if (!card) return { isLegal: true };
   const isBanned = Boolean(
     card.legalities &&
     (card.legalities['commander'] === 'banned' || card.legalities['Commander'] === 'banned')
@@ -1476,12 +1532,12 @@ export function isCardLegalInCommander(
     return { isLegal: false, reason: 'Card is banned in Commander format', isBanned: true };
   }
 
-  let cardIdentity = (card.color_identity && card.color_identity.length > 0)
+  let cardIdentity = (Array.isArray(card.color_identity) && card.color_identity.length > 0)
     ? card.color_identity
-    : (card.colors || []);
+    : (Array.isArray(card.colors) ? card.colors : []);
 
   if (cardIdentity.length === 0) {
-    if (card.mana_cost) {
+    if (typeof card.mana_cost === 'string' && card.mana_cost) {
       const pips = card.mana_cost.match(/[WUBRG]/gi);
       if (pips && pips.length > 0) {
         cardIdentity = Array.from(new Set(pips.map((p) => p.toUpperCase())));
@@ -1489,14 +1545,15 @@ export function isCardLegalInCommander(
     }
     if (cardIdentity.length === 0 && (card as any).card_faces && Array.isArray((card as any).card_faces)) {
       const facePips = ((card as any).card_faces as any[]).flatMap((f) => {
-        const costPips = (f.mana_cost || '').match(/[WUBRG]/gi) || [];
-        return [...(f.colors || []), ...(f.color_identity || []), ...costPips];
+        if (!f) return [];
+        const costPips = (typeof f.mana_cost === 'string' ? f.mana_cost : '').match(/[WUBRG]/gi) || [];
+        return [...(Array.isArray(f.colors) ? f.colors : []), ...(Array.isArray(f.color_identity) ? f.color_identity : []), ...costPips];
       });
       if (facePips.length > 0) {
-        cardIdentity = Array.from(new Set(facePips.map((p) => p.toUpperCase())));
+        cardIdentity = Array.from(new Set(facePips.filter((p): p is string => typeof p === 'string').map((p) => p.toUpperCase())));
       }
     }
-    if (cardIdentity.length === 0 && card.name) {
+    if (cardIdentity.length === 0 && typeof card.name === 'string' && card.name) {
       const basicMap: Record<string, string> = {
         plains: 'W',
         island: 'U',
@@ -1526,8 +1583,10 @@ export function isCardLegalInCommander(
     }
   }
 
-  const upperCommanderIdentity = commanderColorIdentity.map((c) => c.toUpperCase());
-  const illegalColors = cardIdentity.filter((c) => !upperCommanderIdentity.includes(c.toUpperCase()));
+  const upperCommanderIdentity = Array.isArray(commanderColorIdentity)
+    ? commanderColorIdentity.filter((c): c is string => typeof c === 'string').map((c) => c.toUpperCase())
+    : [];
+  const illegalColors = cardIdentity.filter((c) => typeof c === 'string' && !upperCommanderIdentity.includes(c.toUpperCase()));
 
   if (illegalColors.length > 0) {
     const formattedIllegal = illegalColors.map((c) => `{${c}}`).join('');
@@ -1718,13 +1777,23 @@ export function getCardPartnerInfo(card: {
   oracle_text?: string;
   keywords?: string[];
   all_parts?: { component?: string; name: string; type_line?: string }[];
-}): CommanderPartnerInfo {
-  const typeLine = (card.type_line || (card as any).typeLine || '').toLowerCase();
-  const oracle = (card.oracle_text || (card as any).oracleText || '').toLowerCase();
-  const keywords = (card.keywords || []).map((k) => k.toLowerCase());
+} | null | undefined): CommanderPartnerInfo {
+  if (!card) {
+    return {
+      canHavePartner: false,
+      partnerType: 'none',
+      description: 'Does not support a Partner or Background',
+    };
+  }
+  const rawType = card.type_line || (card as any).typeLine || '';
+  const typeLine = (typeof rawType === 'string' ? rawType : '').toLowerCase();
+  const rawOracle = card.oracle_text || (card as any).oracleText || '';
+  const oracle = (typeof rawOracle === 'string' ? rawOracle : '').toLowerCase();
+  const keywords = (Array.isArray(card.keywords) ? card.keywords : []).filter((k): k is string => typeof k === 'string').map((k) => k.toLowerCase());
 
   // Authoritative name check fallback (works even if oracle_text or keywords are missing from card object)
-  const normName = (card.name || '').split(' // ')[0].replace(/\s*\[.*?\]/g, '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
+  const rawCardName = typeof card.name === 'string' ? card.name : '';
+  const normName = rawCardName.split(' // ')[0].replace(/\s*\[.*?\]/g, '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
   if (normName) {
     if (KNOWN_BACKGROUND_ENCHANTMENTS.has(normName)) {
       return {
@@ -1800,14 +1869,15 @@ export function getCardPartnerInfo(card: {
   // 3. Partner with [Specific Card Name]
   // Card names can contain commas (e.g. "Krav, the Unredeemed", "Brallin, Skyshark Rider").
   // Reminder text begins with '(', a newline, or trailing period.
-  const partnerWithMatch = (card.oracle_text || (card as any).oracleText || '').match(/partner with\s+([^\r\n(]+?)(?:\s*\(|\.?\s*[\r\n]|\.?\s*$)/i);
+  const rawOracleForMatch = typeof card.oracle_text === 'string' ? card.oracle_text : (typeof (card as any).oracleText === 'string' ? (card as any).oracleText : '');
+  const partnerWithMatch = rawOracleForMatch.match(/partner with\s+([^\r\n(]+?)(?:\s*\(|\.?\s*[\r\n]|\.?\s*$)/i);
   let target = partnerWithMatch ? partnerWithMatch[1].trim().replace(/\.+$/, '') : undefined;
 
   // Fallback 1: Scryfall all_parts combo_piece
   if (!target && card.all_parts && Array.isArray(card.all_parts)) {
-    const cardNameLower = (card.name || '').toLowerCase();
+    const cardNameLower = rawCardName.toLowerCase();
     const partnerPart = card.all_parts.find(
-      (p) => p.component === 'combo_piece' && p.name.toLowerCase() !== cardNameLower
+      (p) => p && p.component === 'combo_piece' && typeof p.name === 'string' && p.name.toLowerCase() !== cardNameLower
     );
     if (partnerPart) {
       target = partnerPart.name;
@@ -1815,8 +1885,8 @@ export function getCardPartnerInfo(card: {
   }
 
   // Fallback 2: Authoritative fallback lookup
-  if (!target && card.name) {
-    const trimmed = card.name.trim();
+  if (!target && rawCardName) {
+    const trimmed = rawCardName.trim();
     target = KNOWN_PARTNER_WITH_PAIRS[trimmed];
     if (!target) {
       const lower = trimmed.toLowerCase();
@@ -1827,7 +1897,7 @@ export function getCardPartnerInfo(card: {
     }
   }
 
-  if (keywords.includes('partner with') || target || (card.oracle_text || (card as any).oracleText || '').toLowerCase().includes('partner with')) {
+  if (keywords.includes('partner with') || target || oracle.includes('partner with')) {
     return {
       canHavePartner: true,
       partnerType: 'partner_with',
@@ -1838,7 +1908,7 @@ export function getCardPartnerInfo(card: {
 
   // 4. Partner - [Specific Variant] (e.g. "Partner—Character select" / "Partner - Character select")
   // Handles em-dash, en-dash, and standard hyphen
-  const partnerVariantMatch = (card.oracle_text || (card as any).oracleText || '').match(/partner\s*[—–-]\s*([^\r\n(]+?)(?:\s*\(|\.?\s*[\r\n]|\.?\s*$)/i);
+  const partnerVariantMatch = rawOracleForMatch.match(/partner\s*[—–-]\s*([^\r\n(]+?)(?:\s*\(|\.?\s*[\r\n]|\.?\s*$)/i);
   if (partnerVariantMatch) {
     const rawVariant = partnerVariantMatch[1].trim().replace(/\.+$/, '');
     const normVariant = rawVariant.toLowerCase();
@@ -2118,7 +2188,8 @@ export function getPartnerScryfallQuery(cmdr: {
 }
 
 export function sortCardsByName<T extends { name: string }>(cards: T[]): T[] {
-  return [...cards].sort((a, b) => a.name.localeCompare(b.name));
+  if (!Array.isArray(cards)) return [];
+  return [...cards].sort((a, b) => (typeof a?.name === 'string' ? a.name : '').localeCompare(typeof b?.name === 'string' ? b.name : ''));
 }
 
 export function filterAvailablePartners<T extends { name: string; type_line?: string; oracle_text?: string; keywords?: string[] }>(
@@ -2261,6 +2332,7 @@ export const DECK_COLOR_NAME_MAP: Record<string, string> = {
  * corresponding to C# API Colors.ColorList() (e.g. 'Izzet', 'Esper', 'White', 'Colorless').
  */
 export function getDeckColorName(deck: Deck): string {
+  if (!deck) return 'Colorless';
   const commanderInfo = getDeckCommander(deck);
   let colorIdentity = commanderInfo.colorIdentity;
   if (!colorIdentity || colorIdentity.length === 0) {
@@ -2269,11 +2341,15 @@ export function getDeckColorName(deck: Deck): string {
     } else {
       const allColors = new Set<string>();
       (deck.cards || []).forEach((c) => {
-        (c.color_identity || (c as any).colorIdentity || c.colors || []).forEach((col: string) => {
-          if (['W', 'U', 'B', 'R', 'G'].includes(col.toUpperCase())) {
-            allColors.add(col.toUpperCase());
-          }
-        });
+        if (!c) return;
+        const cols = c.color_identity || (c as any).colorIdentity || c.colors || [];
+        if (Array.isArray(cols)) {
+          cols.forEach((col: any) => {
+            if (typeof col === 'string' && ['W', 'U', 'B', 'R', 'G'].includes(col.toUpperCase())) {
+              allColors.add(col.toUpperCase());
+            }
+          });
+        }
       });
       colorIdentity = Array.from(allColors);
     }
@@ -2297,7 +2373,7 @@ export function adjustDeckListBBCode(
   commanderCards: DeckCard[] = [],
   deckCards: DeckCard[] = []
 ): string {
-  let result = apiOutput.trim();
+  let result = typeof apiOutput === 'string' ? apiOutput.trim() : '';
 
   // Strip existing wrapping [deck...] if returned by backend to prevent double tag nesting
   result = result.replace(/^\[deck[^\]]*\]/i, '').replace(/\[\/deck\]$/i, '').trim();
@@ -2372,10 +2448,11 @@ export function adjustDeckListBBCode(
   }
 
   // Handle General / Commander section
-  if (commanderCards.length > 0) {
-    const cmdrNames = new Set(commanderCards.map((c) => c.name.toLowerCase()));
-    const cmdrCount = commanderCards.reduce((s, c) => s + c.quantity, 0);
-    const cmdrBlock = `General (${cmdrCount})\n` + commanderCards.map((c) => `${c.quantity} ${c.name}`).join('\n');
+  const safeCommanderCards = Array.isArray(commanderCards) ? commanderCards.filter(Boolean) : [];
+  if (safeCommanderCards.length > 0) {
+    const cmdrNames = new Set(safeCommanderCards.map((c) => (typeof c.name === 'string' ? c.name : '').toLowerCase()));
+    const cmdrCount = safeCommanderCards.reduce((s, c) => s + (c.quantity || 1), 0);
+    const cmdrBlock = `General (${cmdrCount})\n` + safeCommanderCards.map((c) => `${c.quantity || 1} ${typeof c.name === 'string' ? c.name : ''}`).join('\n');
 
     if (result.includes('General (0)')) {
       result = result.replace(/General \(0\)/, cmdrBlock);
@@ -2431,17 +2508,18 @@ export function adjustDeckListBBCode(
  * Local plain text picklist generator grouping by Color and Card Type
  */
 export function generateDeckPickListLocal(deck: Deck): string {
-  const cards = (deck.cards || []).filter((c) => c.category !== 'maybeboard');
-  const grouped = {};
+  if (!deck) return '';
+  const cards = (deck.cards || []).filter((c) => c && c.category !== 'maybeboard');
+  const grouped: Record<string, DeckCard[]> = {};
 
-  const getColorGroup = (c) => {
+  const getColorGroup = (c: DeckCard) => {
     const colors = getCardEffectiveColors(c);
     if (colors.length === 0) {
       if (isCardLand(c)) return 'Colorless (Lands)';
       return 'Colorless (Non-Lands)';
     }
     if (colors.length > 1) return 'Multicolor';
-    const colorMap = {
+    const colorMap: Record<string, string> = {
       W: 'White',
       U: 'Blue',
       B: 'Black',
@@ -2469,21 +2547,21 @@ export function generateDeckPickListLocal(deck: Deck): string {
     'Other',
   ];
 
-  const lines = [];
-  lines.push(`// Physical Picklist: ${deck.name}`);
-  lines.push(`// Total Cards: ${cards.reduce((s, c) => s + c.quantity, 0)}`);
+  const lines: string[] = [];
+  lines.push(`// Physical Picklist: ${deck.name || 'Deck'}`);
+  lines.push(`// Total Cards: ${cards.reduce((s, c) => s + (c.quantity || 1), 0)}`);
   lines.push('');
 
   sectionOrder.forEach((sec) => {
     const list = grouped[sec];
     if (list && list.length > 0) {
-      const secCount = list.reduce((s, c) => s + c.quantity, 0);
+      const secCount = list.reduce((s, c) => s + (c.quantity || 1), 0);
       lines.push(`// --- ${sec} (${secCount}) ---`);
       list
         .slice()
-        .sort((a, b) => a.name.localeCompare(b.name))
+        .sort((a, b) => (typeof a.name === 'string' ? a.name : '').localeCompare(typeof b.name === 'string' ? b.name : ''))
         .forEach((c) => {
-          lines.push(`${c.quantity}x ${c.name} [${c.type_line || (c as any).typeLine || 'Card'}]`);
+          lines.push(`${c.quantity || 1}x ${c.name || ''} [${c.type_line || (c as any).typeLine || 'Card'}]`);
         });
       lines.push('');
     }
@@ -2497,21 +2575,45 @@ export function generateDeckPickListLocal(deck: Deck): string {
  * Formats the deck with the Commander designated under Sideboard and non-split cards trimmed.
  * Throws if the API request fails (no local fallback).
  */
+function sanitizeHttpErrorMessage(status: number, rawText: string, fallback: string): string {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) return `API error (${status}): ${fallback}`;
+  if (/^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<center\b)/i.test(trimmed) || trimmed.includes('</html>')) {
+    const titleMatch = trimmed.match(/<title>([^<]+)<\/title>/i);
+    const title = titleMatch?.[1]?.trim();
+    return `API error (${status}): ${title || fallback} (temporary upstream error)`;
+  }
+  const condensed = trimmed.replace(/\s+/g, ' ');
+  return `API error (${status}): ${condensed.length > 220 ? condensed.slice(0, 220) + '...' : condensed}`;
+}
+
 export async function createDeckListApi(deck: Deck): Promise<string> {
+  if (!deck) return '';
   const cardLines = formatCardsForDeckListApi(deck);
 
-  const formData = new FormData();
-  const safeName = (deck.name || 'deck').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  formData.append('file', new Blob([cardLines], { type: 'text/plain' }), `${safeName}.txt`);
+  const safeName = (typeof deck.name === 'string' && deck.name ? deck.name : 'deck').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const buildBody = () => {
+    const fd = new FormData();
+    fd.append('file', new Blob([cardLines], { type: 'text/plain' }), `${safeName}.txt`);
+    return fd;
+  };
 
-  const res = await apiFetch('/mtgtools/createdecklist', {
+  let res = await apiFetch('/mtgtools/createdecklist', {
     method: 'POST',
-    body: formData,
+    body: buildBody(),
   });
+
+  if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504)) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    res = await apiFetch('/mtgtools/createdecklist', {
+      method: 'POST',
+      body: buildBody(),
+    });
+  }
 
   if (!res.ok) {
     const errorText = await res.text().catch(() => '');
-    throw new Error(`API error (${res.status}): ${errorText || res.statusText || 'Failed to generate decklist'}`);
+    throw new Error(sanitizeHttpErrorMessage(res.status, errorText, res.statusText || 'Failed to generate decklist'));
   }
 
   const rawOutput = await res.text();
@@ -2585,20 +2687,32 @@ export function resolveMtgNexusEditUrl(rawUrl?: string): string {
  * Throws if the API request fails (no local fallback).
  */
 export async function createDeckPickListApi(deck: Deck): Promise<string> {
+  if (!deck) return '';
   const cardLines = formatCardsForDeckListApi(deck);
 
-  const formData = new FormData();
-  const safeName = (deck.name || 'deck').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  formData.append('file', new Blob([cardLines], { type: 'text/plain' }), `${safeName}.txt`);
+  const safeName = (typeof deck.name === 'string' && deck.name ? deck.name : 'deck').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const buildBody = () => {
+    const fd = new FormData();
+    fd.append('file', new Blob([cardLines], { type: 'text/plain' }), `${safeName}.txt`);
+    return fd;
+  };
 
-  const res = await apiFetch('/mtgtools/createdeckpicklist', {
+  let res = await apiFetch('/mtgtools/createdeckpicklist', {
     method: 'POST',
-    body: formData,
+    body: buildBody(),
   });
+
+  if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504)) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    res = await apiFetch('/mtgtools/createdeckpicklist', {
+      method: 'POST',
+      body: buildBody(),
+    });
+  }
 
   if (!res.ok) {
     const errorText = await res.text().catch(() => '');
-    throw new Error(`API error (${res.status}): ${errorText || res.statusText || 'Failed to generate picklist'}`);
+    throw new Error(sanitizeHttpErrorMessage(res.status, errorText, res.statusText || 'Failed to generate picklist'));
   }
 
   const rawOutput = await res.text();
@@ -2653,7 +2767,8 @@ export function compareDeckSnapshots(
 
   const olderMap = new Map<string, { qty: number; card: DeckCard }>();
   for (const c of olderCards) {
-    const key = `${c.name.toLowerCase()}::${c.category || 'main'}`;
+    if (!c) continue;
+    const key = `${String(c.name || '').toLowerCase()}::${c.category || 'main'}`;
     const existing = olderMap.get(key);
     if (existing) {
       existing.qty += c.quantity;
@@ -2664,7 +2779,8 @@ export function compareDeckSnapshots(
 
   const currentMap = new Map<string, { qty: number; card: DeckCard }>();
   for (const c of currentCards) {
-    const key = `${c.name.toLowerCase()}::${c.category || 'main'}`;
+    if (!c) continue;
+    const key = `${String(c.name || '').toLowerCase()}::${c.category || 'main'}`;
     const existing = currentMap.get(key);
     if (existing) {
       existing.qty += c.quantity;
@@ -2763,9 +2879,9 @@ export function calculateBasicLandBalance(deck: Deck, targetBasics?: number): Ba
   };
 
   let totalExistingBasics = 0;
-  (deck.cards || []).forEach((c) => {
-    if (c.category === 'main') {
-      const n = c.name.split(' // ')[0].trim();
+  (deck?.cards || []).forEach((c) => {
+    if (c && c.category === 'main') {
+      const n = (typeof c.name === 'string' ? c.name : '').split(' // ')[0].trim();
       if (n in currentCounts) {
         currentCounts[n] += c.quantity || 1;
         totalExistingBasics += c.quantity || 1;
@@ -2906,7 +3022,7 @@ const SALT_REGISTRY: Record<string, { weight: number; reason: string }> = {
 };
 
 export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResult {
-  const cards = deck.cards || [];
+  const cards = Array.isArray(deck?.cards) ? deck.cards : [];
   const saltyCards: SaltyCardInfo[] = [];
   let rawSaltSum = 0;
 
@@ -2916,8 +3032,8 @@ export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResu
   let freeSpellsCount = 0;
 
   cards.forEach((c) => {
-    if (c.category !== 'main' && c.category !== 'commander') return;
-    const cleanName = c.name.split(' // ')[0].trim();
+    if (!c || (c.category !== 'main' && c.category !== 'commander')) return;
+    const cleanName = (typeof c.name === 'string' ? c.name : '').split(' // ')[0].trim();
     const entry = SALT_REGISTRY[cleanName];
     if (entry) {
       saltyCards.push({
@@ -2971,8 +3087,11 @@ export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResu
   let description = 'Battlecruiser EDH, social casual play, few tutors, minimal fast mana.';
   let badgeColor = 'bg-emerald-950 border-emerald-600 text-emerald-300';
 
-  const hasThoracleCombo = cards.some(c => c.name.toLowerCase().includes("thassa's oracle")) &&
-    cards.some(c => c.name.toLowerCase().includes('demonic consultation') || c.name.toLowerCase().includes('tainted pact'));
+  const hasThoracleCombo = cards.some(c => String(c?.name || '').toLowerCase().includes("thassa's oracle")) &&
+    cards.some(c => {
+      const n = String(c?.name || '').toLowerCase();
+      return n.includes('demonic consultation') || n.includes('tainted pact');
+    });
 
   if (hasThoracleCombo || (fastManaCount >= 4 && tutorCount >= 4 && avgCmc < 2.3)) {
     bracket = 4;
@@ -3168,10 +3287,11 @@ export function detectGamechangers(deck: Deck): GamechangerCardInfo[] {
   const seenCardNames = new Set<string>();
 
   deck.cards.forEach((card) => {
-    const cat = (card.category || 'main').toLowerCase();
+    if (!card) return;
+    const cat = (typeof card.category === 'string' ? card.category : 'main').toLowerCase();
     if (cat === 'sideboard' || cat === 'maybeboard') return;
 
-    const cleanName = (card.name || '').split(' // ')[0].replace(/\s*[(\[].*?[)\]]/g, '').trim();
+    const cleanName = (typeof card.name === 'string' ? card.name : '').split(' // ')[0].replace(/\s*[(\[].*?[)\]]/g, '').trim();
     if (!cleanName) return;
     const lowerName = cleanName.toLowerCase();
     if (seenCardNames.has(lowerName)) return;
@@ -3199,7 +3319,7 @@ export function detectGamechangers(deck: Deck): GamechangerCardInfo[] {
     const priceA = (a.card.isFoil && a.card.priceUsdFoil) ? a.card.priceUsdFoil : (a.card.priceUsd || 0);
     const priceB = (b.card.isFoil && b.card.priceUsdFoil) ? b.card.priceUsdFoil : (b.card.priceUsd || 0);
     if (priceB !== priceA) return priceB - priceA;
-    return a.card.name.localeCompare(b.card.name);
+    return (typeof a.card.name === 'string' ? a.card.name : '').localeCompare(typeof b.card.name === 'string' ? b.card.name : '');
   });
 }
 
@@ -3213,13 +3333,15 @@ export function matchesScryfallTextSearch(
   card: { name?: string; type_line?: string; oracle_text?: string },
   query: string
 ): boolean {
-  if (!query || !query.trim()) return true;
+  if (!query || typeof query !== 'string' || !query.trim()) return true;
   if (!card) return false;
 
   const rawQuery = query.trim();
-  const cardName = (card.name || '').toLowerCase();
-  const typeLine = (card.type_line || (card as any).typeLine || '').toLowerCase();
-  const oracleText = (card.oracle_text || (card as any).oracleText || '').toLowerCase();
+  const cardName = (typeof card.name === 'string' ? card.name : '').toLowerCase();
+  const rawType = card.type_line || (card as any).typeLine || '';
+  const typeLine = (typeof rawType === 'string' ? rawType : '').toLowerCase();
+  const rawOracle = card.oracle_text || (card as any).oracleText || '';
+  const oracleText = (typeof rawOracle === 'string' ? rawOracle : '').toLowerCase();
   const fullText = `${cardName} ${typeLine} ${oracleText}`;
 
   // 1. Exact Name Match Syntax: !"Card Name" or !Card Name

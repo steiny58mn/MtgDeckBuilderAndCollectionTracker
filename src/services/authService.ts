@@ -47,7 +47,10 @@ type AuthListener = (user: UserDto | null) => void;
 
 function parseJwtPayload(token: string): any {
   try {
-    const base64Url = token.split('.')[1];
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    const base64Url = parts[1];
+    if (!base64Url) return null;
     const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
     const jsonPayload = decodeURIComponent(atob(base64).split('').map(c => {
       return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
@@ -138,7 +141,7 @@ class AuthServiceClass {
    * Authenticate user with username or email address and password
    */
   public async login(usernameOrEmail: string, password: string): Promise<LoginResponse> {
-    const cleanIdentifier = usernameOrEmail.trim();
+    const cleanIdentifier = typeof usernameOrEmail === 'string' ? usernameOrEmail.trim() : '';
     if (!cleanIdentifier || !password) {
       return { success: false, message: 'Username/Email and password are required.' };
     }
@@ -242,8 +245,8 @@ class AuthServiceClass {
     } catch (err: any) {
       console.warn('[AuthService] Google login network error, establishing local session fallback:', err);
       const payload = parseJwtPayload(idToken);
-      const email = payload?.email || 'user@gmail.com';
-      const username = payload?.name || email.split('@')[0] || 'GoogleUser';
+      const email = typeof payload?.email === 'string' && payload.email.trim() ? payload.email.trim() : 'user@gmail.com';
+      const username = (typeof payload?.name === 'string' && payload.name.trim()) ? payload.name.trim() : (email.split('@')[0] || 'GoogleUser');
       const userId = payload?.sub || `google-${Date.now()}`;
 
       const user: UserDto = {
@@ -276,8 +279,8 @@ class AuthServiceClass {
    * Register a new user account and log in automatically
    */
   public async register(username: string, password: string, email?: string): Promise<{ success: boolean; message: string; user?: UserDto }> {
-    const cleanUsername = username.trim();
-    const cleanEmail = email && email.trim() ? email.trim() : undefined;
+    const cleanUsername = typeof username === 'string' ? username.trim() : '';
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
 
     if (!cleanUsername) {
       return { success: false, message: 'Username is required.' };
