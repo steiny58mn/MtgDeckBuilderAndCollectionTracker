@@ -167,12 +167,17 @@ export const GamechangersPanel: React.FC<GamechangersPanelProps> = ({
                         )}
                       </div>
 
-                      {/* Unified Gamechanger Badge & Price */}
+                      {/* Unified Gamechanger Badge, Category Pill & Price */}
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-bold border flex items-center gap-1 bg-amber-950/80 border-amber-500/50 text-amber-300">
                           <Zap className="w-3 h-3 text-amber-400 fill-amber-400" />
                           <span>Gamechanger</span>
                         </span>
+                        {gc.rawCategory && gc.categoryLabel !== 'Gamechanger' && (
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${gc.badgeBg} ${gc.badgeBorder} ${gc.badgeText}`}>
+                            {gc.categoryLabel}
+                          </span>
+                        )}
                         {unitPrice > 0 && (
                           <span className="text-[10px] font-mono text-emerald-400 font-semibold ml-auto">
                             ${unitPrice.toFixed(2)}

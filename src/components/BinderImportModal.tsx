@@ -5,7 +5,7 @@ import { DeckService } from '../services/deckService';
 import { parseCollectionCsv, convertParsedCardsToCollectionCards } from '../utils/csvCollectionParser';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { fetchBatchCardsCollection, getCardFromLocalCache, cardByIdCache } from '../services/api';
-import { getCardEffectiveColors, isCardGamechanger, isInvalidCardType, getCardFrontTypeLine } from '../utils/deckUtils';
+import { getCardEffectiveColors, isCardGamechanger, getCardGamechangerCategory, isInvalidCardType, getCardFrontTypeLine } from '../utils/deckUtils';
 import { isConspiracyCardName, getKnownCardType, getCanonicalCardName, stripCardQuotes, normalizeCardQuotes } from '../utils/cardNameUtils';
 
 interface BinderImportModalProps {
@@ -228,6 +228,8 @@ export const BinderImportModal: React.FC<BinderImportModalProps> = ({
             isGamechanger: isGc,
             game_changer: isGc,
             is_game_changer: isGc,
+            game_changer_category: getCardGamechangerCategory(matched) ?? getCardGamechangerCategory(c),
+            gameChangerCategory: getCardGamechangerCategory(matched) ?? getCardGamechangerCategory(c),
             currentPriceUsd: price > 0 ? price : (c.currentPriceUsd || 0),
             medianPriceUsd: price > 0 ? price : (c.medianPriceUsd || 0),
           };

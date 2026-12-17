@@ -71,6 +71,9 @@ import {
   isCardLand,
   detectGamechangers,
   isCardGamechanger,
+  getCardGamechangerCategory,
+  getGamechangerCategoryMeta,
+  GamechangerCategoryMeta,
   sortWUBRG,
   getDeckCommander,
   isCardLegalInCommander,
@@ -376,6 +379,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       onUpdateDeck({ ...activeDeck, cards: updated });
     } else {
       const isGc = GamechangerService.isKnownGamechanger(cardName);
+      const gcCategory = getCardGamechangerCategory(cardName);
       const newCard: DeckCard = {
         id: `rec-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         scryfallId: `rec-${cardName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
@@ -392,6 +396,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         is_game_changer: isGc,
         isGameChanger: isGc,
         IsGameChanger: isGc,
+        game_changer_category: gcCategory,
+        gameChangerCategory: gcCategory,
       };
       onUpdateDeck({ ...activeDeck, cards: [...activeDeck.cards, newCard] });
     }
@@ -427,6 +433,17 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   const isHistoricalView = selectedHistoryId !== 'current';
   const activeDeck: Deck = (isHistoricalView && historicalDeck) ? historicalDeck : deck;
 
+  const deckGamechangerHydrationKey = useMemo(
+    () => (activeDeck?.cards || []).map((c) => `${c.scryfallId || ''}:${c.name || ''}`).join('|'),
+    [activeDeck?.cards]
+  );
+
+  // Hydrate gamechanger flags & categories from Frostpoint API for active deck cards
+  useEffect(() => {
+    if (!activeDeck?.cards?.length) return;
+    GamechangerService.hydrateCardsFromApi(activeDeck.cards);
+  }, [activeDeck?.id, deckGamechangerHydrationKey]);
+
   const collectionLookup = useMemo(() => {
     return buildCollectionLookup(collectionCards, activeDeck.binderId);
   }, [collectionCards, activeDeck.binderId]);
@@ -445,6 +462,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       card: DeckCard;
       isGamechanger: boolean;
       isBanned: boolean;
+      rawCategory: string | null;
+      categoryMeta: GamechangerCategoryMeta | null;
       quantity: number;
     }>();
 
@@ -455,6 +474,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         card: gc.card,
         isGamechanger: true,
         isBanned: false,
+        rawCategory: gc.rawCategory,
+        categoryMeta: getGamechangerCategoryMeta(gc.rawCategory),
         quantity: gc.card.quantity || 1,
       });
     });
@@ -471,10 +492,14 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         if (existing) {
           existing.isBanned = true;
         } else {
+          const isGc = isCardGamechanger(c);
+          const rawCat = isGc ? getCardGamechangerCategory(c) : null;
           itemMap.set(cleanName, {
             card: c,
-            isGamechanger: isCardGamechanger(c),
+            isGamechanger: isGc,
             isBanned: true,
+            rawCategory: rawCat,
+            categoryMeta: rawCat ? getGamechangerCategoryMeta(rawCat) : null,
             quantity: c.quantity || 1,
           });
         }
@@ -1719,9 +1744,10 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     if (validCardsToAdd.length === 0) return;
 
-    // Determine gamechanger status immediately from API property on card objects
+    // Determine gamechanger status and category immediately from API property/cache on card objects
     const preparedCards = validCardsToAdd.map((card) => {
       const isGc = isCardGamechanger(card);
+      const gcCategory = getCardGamechangerCategory(card);
       return {
         ...card,
         isGamechanger: isGc,
@@ -1729,6 +1755,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         is_game_changer: isGc,
         isGameChanger: isGc,
         IsGameChanger: isGc,
+        game_changer_category: gcCategory,
+        gameChangerCategory: gcCategory,
       };
     });
 
@@ -1783,6 +1811,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       handleUpdateCardQuantity(existing.id, 1);
     } else if (cardData) {
       const isGc = isCardGamechanger(cardData);
+      const gcCategory = getCardGamechangerCategory(cardData);
       const newCard: DeckCard = {
         ...cardData,
         id: `deckcard-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
@@ -1793,6 +1822,8 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         is_game_changer: isGc,
         isGameChanger: isGc,
         IsGameChanger: isGc,
+        game_changer_category: gcCategory,
+        gameChangerCategory: gcCategory,
       };
       handleAppendCardsToDeck([newCard]);
     } else {
@@ -2876,7 +2907,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                         </div>
 
                         {/* Breakdown summary pills */}
-                        <div className="flex items-center gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/30 text-amber-300 font-semibold flex items-center gap-1">
                             <Zap className="w-3 h-3 text-amber-400" /> {watchlistGamechangerCount} Gamechangers
                           </span>
@@ -2912,13 +2943,23 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                                     : 'border-slate-800 hover:border-amber-500/50'
                                 }`}
                               >
-                                <div className="flex items-center gap-2 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
                                   {item.card.imageUrl && (
                                     <img src={item.card.imageUrl} alt="" className="w-7 h-9 object-cover rounded shadow-xs shrink-0" />
                                   )}
-                                  <div className="min-w-0">
-                                    <div className={`font-bold truncate transition-colors ${item.isBanned ? 'text-rose-200 group-hover:text-rose-300' : 'text-slate-200 group-hover:text-amber-300'}`}>
-                                      {item.card.name}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className={`font-bold truncate transition-colors ${item.isBanned ? 'text-rose-200 group-hover:text-rose-300' : 'text-slate-200 group-hover:text-amber-300'}`}>
+                                        {item.card.name}
+                                      </span>
+                                      {item.isGamechanger && item.categoryMeta && (
+                                        <span
+                                          className={`shrink-0 text-[9px] uppercase tracking-wide font-extrabold rounded-full px-2 py-0.5 border ${item.categoryMeta.badgeBg} ${item.categoryMeta.badgeBorder} ${item.categoryMeta.badgeText}`}
+                                          title={item.categoryMeta.impactReason}
+                                        >
+                                          {item.categoryMeta.label}
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                                       {item.isBanned && (
@@ -4998,12 +5039,18 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                   <span className="truncate max-w-[140px] sm:max-w-none">{displayType}</span>
                 ) : null;
               })()}
-              {isCardGamechanger(card) && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/50 text-amber-300 font-bold text-[10px]" title="Commander Gamechanger">
-                  <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                  <span>Gamechanger</span>
-                </span>
-              )}
+              {isCardGamechanger(card) && (() => {
+                const gcMeta = getGamechangerCategoryMeta(getCardGamechangerCategory(card));
+                return (
+                  <span
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/50 text-amber-300 font-bold text-[10px]"
+                    title={gcMeta ? `Commander Gamechanger — ${gcMeta.label}` : 'Commander Gamechanger'}
+                  >
+                    <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
+                    <span>{gcMeta ? `Gamechanger · ${gcMeta.label}` : 'Gamechanger'}</span>
+                  </span>
+                );
+              })()}
               {(() => {
                 const inCol = getCardOwnedQuantity(card);
                 const canonicalName = getCardNames(card).oracleName || card.name;
@@ -5303,11 +5350,17 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               {commanderCards.length > 1 && commanderCards[1]?.id === card.id ? 'Partner' : 'Commander'}
             </div>
           )}
-          {isCardGamechanger(card) && (
-            <div className={`absolute top-1.5 ${isThisCommander ? 'left-24' : 'left-1.5'} bg-amber-950/95 border border-amber-500/70 rounded-md px-1.5 py-0.5 text-[9px] font-bold text-amber-300 flex items-center gap-0.5 shadow-md z-10`} title="Commander Gamechanger">
-              <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" /> GC
-            </div>
-          )}
+          {isCardGamechanger(card) && (() => {
+            const gcMeta = getGamechangerCategoryMeta(getCardGamechangerCategory(card));
+            return (
+              <div
+                className={`absolute top-1.5 ${isThisCommander ? 'left-24' : 'left-1.5'} bg-amber-950/95 border border-amber-500/70 rounded-md px-1.5 py-0.5 text-[9px] font-bold text-amber-300 flex items-center gap-0.5 shadow-md z-10`}
+                title={gcMeta ? `Commander Gamechanger (${gcMeta.label})` : 'Commander Gamechanger'}
+              >
+                <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" /> {gcMeta ? gcMeta.label : 'GC'}
+              </div>
+            );
+          })()}
           {card.isFoil && (
             <div
               className="absolute top-1.5 right-1.5 bg-fuchsia-950/90 border border-amber-500/70 rounded-md px-1.5 py-0.5 text-[11px] font-bold text-amber-300 flex items-center justify-center shadow-md z-10"

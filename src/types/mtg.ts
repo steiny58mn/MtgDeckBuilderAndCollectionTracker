@@ -84,6 +84,9 @@ export interface ScryfallCard {
   IsGamechanger?: boolean;
   game_changer?: boolean;
   gameChanger?: boolean;
+  game_changer_category?: string | null;
+  gameChangerCategory?: string | null;
+  GameChangerCategory?: string | null;
   foil?: boolean;
   nonfoil?: boolean;
   finishes?: string[];
@@ -145,6 +148,9 @@ export interface DeckCard {
   IsGamechanger?: boolean;
   game_changer?: boolean;
   gameChanger?: boolean;
+  game_changer_category?: string | null;
+  gameChangerCategory?: string | null;
+  GameChangerCategory?: string | null;
 }
 
 export interface Deck {
@@ -220,6 +226,9 @@ export interface CollectionCard {
   IsGamechanger?: boolean;
   game_changer?: boolean;
   gameChanger?: boolean;
+  game_changer_category?: string | null;
+  gameChangerCategory?: string | null;
+  GameChangerCategory?: string | null;
 }
 
 export interface Binder {

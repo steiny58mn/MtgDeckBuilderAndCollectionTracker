@@ -44,11 +44,11 @@ import {
   EyeOff
 } from 'lucide-react';
 import { CollectionCard, Deck, CardCondition, ScryfallCard, Binder } from '../types/mtg';
-import { getCardNames, getCanonicalCardName, normalizeCardQuotes } from '../utils/cardNameUtils';
+import { getCardNames, getCanonicalCardName, normalizeCardQuotes, isConspiracyCardName, getKnownCardType } from '../utils/cardNameUtils';
 import { DeckService } from '../services/deckService';
-import { handleCardImageError, getCardFromLocalCache } from '../services/api';
+import { handleCardImageError, getCardFromLocalCache, getCachedFullTypeLine, resolveMissingCardTypesInBackground } from '../services/api';
 import { scrollToTop } from '../utils/scrollUtils';
-import { getCardColorCategoryRank, getCardColorGroup, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage } from '../utils/deckUtils';
+import { getCardColorCategoryRank, getCardColorGroup, getCardEffectiveColors, getCardFrontTypeLine, cardCanBeFoil, cardCanBeNonfoil, buildCrossDeckUsageMap, CrossDeckUsage, isBareStrippedCardType, isInvalidCardType } from '../utils/deckUtils';
 import { ManaCostBadge } from './ManaCostBadge';
 import { combineCollectionCards, isSameCardPrinting } from '../utils/cardUtils';
 import { ScrollToTopButton } from './ScrollToTopButton';
@@ -98,6 +98,7 @@ interface PersistedBinderFilters {
   selectedRarity: string;
   selectedSet: string;
   excludedSets: string[];
+  excludedTypes: string[];
   selectedColor: string;
   selectedDeck: string;
   onlyFoil: boolean;
@@ -109,11 +110,131 @@ const DEFAULT_BINDER_FILTERS: PersistedBinderFilters = {
   selectedRarity: 'all',
   selectedSet: 'all',
   excludedSets: [],
+  excludedTypes: [],
   selectedColor: 'all',
   selectedDeck: 'all',
   onlyFoil: false,
   selectedCategoryTab: 'all',
 };
+
+const MTG_CARD_TYPE_DEFS: ReadonlyArray<{ key: string; label: string; isSupplemental?: boolean }> = [
+  { key: 'conspiracy', label: 'Conspiracy', isSupplemental: true },
+  { key: 'plane', label: 'Plane', isSupplemental: true },
+  { key: 'phenomenon', label: 'Phenomenon', isSupplemental: true },
+  { key: 'scheme', label: 'Scheme', isSupplemental: true },
+  { key: 'vanguard', label: 'Vanguard', isSupplemental: true },
+  { key: 'emblem', label: 'Emblem', isSupplemental: true },
+  { key: 'token', label: 'Token', isSupplemental: true },
+  { key: 'hero', label: 'Hero', isSupplemental: true },
+  { key: 'dungeon', label: 'Dungeon', isSupplemental: true },
+  { key: 'attraction', label: 'Attraction', isSupplemental: true },
+  { key: 'contraption', label: 'Contraption', isSupplemental: true },
+  { key: 'creature', label: 'Creature' },
+  { key: 'planeswalker', label: 'Planeswalker' },
+  { key: 'battle', label: 'Battle' },
+  { key: 'instant', label: 'Instant' },
+  { key: 'sorcery', label: 'Sorcery' },
+  { key: 'artifact', label: 'Artifact' },
+  { key: 'enchantment', label: 'Enchantment' },
+  { key: 'land', label: 'Land' },
+  { key: 'kindred', label: 'Kindred' },
+];
+
+const MTG_CARD_TYPE_LABEL_MAP = new Map<string, { label: string; order: number; isSupplemental: boolean }>(
+  MTG_CARD_TYPE_DEFS.map((d, idx) => [d.key, { label: d.label, order: idx, isSupplemental: Boolean(d.isSupplemental) }])
+);
+
+function getResolvedCollectionCardTypeLine(c: CollectionCard): string {
+  if (isConspiracyCardName(c.name)) {
+    return 'Conspiracy';
+  }
+  const known = getKnownCardType(c.name);
+  const rawType = (c.type_line || c.typeLine || '').trim();
+  const cachedFull = getCachedFullTypeLine(c.name, c.scryfallId);
+  const cachedCard =
+    (c.scryfallId ? getCardFromLocalCache(c.scryfallId) : undefined) ||
+    getCardFromLocalCache(c.name);
+  const cachedTypeLine = (
+    cachedCard?.card_faces?.[0]?.type_line ||
+    cachedCard?.type_line ||
+    ''
+  ).trim();
+
+  const rawInvalid = isInvalidCardType(rawType);
+  const rawBare = isBareStrippedCardType(rawType, c.name);
+  const rawLower = rawType.toLowerCase();
+
+  if (cachedFull && !isInvalidCardType(cachedFull)) {
+    const cfLower = cachedFull.toLowerCase();
+    if (
+      rawInvalid ||
+      rawBare ||
+      (cfLower.includes('legendary') && !rawLower.includes('legendary')) ||
+      (cfLower.includes('—') && !rawLower.includes('—'))
+    ) {
+      return cachedFull;
+    }
+  }
+
+  if (cachedTypeLine && !isInvalidCardType(cachedTypeLine) && !isBareStrippedCardType(cachedTypeLine, c.name)) {
+    const ctLower = cachedTypeLine.toLowerCase();
+    if (
+      rawInvalid ||
+      rawBare ||
+      (ctLower.includes('legendary') && !rawLower.includes('legendary')) ||
+      (ctLower.includes('—') && !rawLower.includes('—'))
+    ) {
+      return cachedTypeLine;
+    }
+  }
+
+  if (known && !isInvalidCardType(known)) {
+    const kLower = known.toLowerCase();
+    if (
+      rawInvalid ||
+      rawBare ||
+      (kLower.includes('legendary') && !rawLower.includes('legendary'))
+    ) {
+      return known;
+    }
+  }
+
+  if (!rawInvalid) {
+    return rawType;
+  }
+
+  return cachedTypeLine || known || getCardFrontTypeLine(c) || '';
+}
+
+function getCollectionCardTypes(c: CollectionCard): string[] {
+  const found = new Set<string>();
+  const rawType = getResolvedCollectionCardTypeLine(c).trim();
+
+  if (isConspiracyCardName(c.name)) {
+    found.add('conspiracy');
+  }
+
+  if (rawType) {
+    const faces = rawType.split(/\s*\/\/\s*/);
+    for (const face of faces) {
+      const leftOfDash = face.split(/\s*[—–-]{1,2}\s*/)[0] || '';
+      const words = leftOfDash.toLowerCase().match(/[a-z]+/g) || [];
+      for (const word of words) {
+        const normalized =
+          word === 'summon'
+            ? 'creature'
+            : word === 'tribal'
+              ? 'kindred'
+              : word;
+        if (MTG_CARD_TYPE_LABEL_MAP.has(normalized)) {
+          found.add(normalized);
+        }
+      }
+    }
+  }
+
+  return Array.from(found);
+}
 
 function getCollectionCardSetIdentity(c: CollectionCard): { key: string; code: string; name: string } {
   const rawCode = (c.set || (c as any).set_code || (c as any).setCode || '').trim().toLowerCase();
@@ -134,7 +255,7 @@ function getCollectionCardSetIdentity(c: CollectionCard): { key: string; code: s
 function readPersistedBinderFilters(binderId?: string | null): PersistedBinderFilters {
   try {
     const raw = localStorage.getItem(`collection_filters_${binderId || 'all'}`);
-    if (!raw) return { ...DEFAULT_BINDER_FILTERS, excludedSets: [] };
+    if (!raw) return { ...DEFAULT_BINDER_FILTERS, excludedSets: [], excludedTypes: [] };
     const parsed = JSON.parse(raw);
     return {
       searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
@@ -149,13 +270,22 @@ function readPersistedBinderFilters(binderId?: string | null): PersistedBinderFi
             )
           )
         : [],
+      excludedTypes: Array.isArray(parsed.excludedTypes)
+        ? Array.from(
+            new Set(
+              parsed.excludedTypes
+                .filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+                .map((t: string) => t.toLowerCase().trim())
+            )
+          )
+        : [],
       selectedColor: VALID_COLOR_FILTERS.includes(parsed.selectedColor) ? parsed.selectedColor : 'all',
       selectedDeck: typeof parsed.selectedDeck === 'string' ? parsed.selectedDeck : 'all',
       onlyFoil: Boolean(parsed.onlyFoil),
       selectedCategoryTab: typeof parsed.selectedCategoryTab === 'string' ? parsed.selectedCategoryTab : 'all',
     };
   } catch {
-    return { ...DEFAULT_BINDER_FILTERS, excludedSets: [] };
+    return { ...DEFAULT_BINDER_FILTERS, excludedSets: [], excludedTypes: [] };
   }
 }
 
@@ -230,6 +360,11 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
   const [excludeSetSearch, setExcludeSetSearch] = useState('');
   const excludeSetsPopoverRef = useRef<HTMLDivElement | null>(null);
   const excludeSetInputRef = useRef<HTMLInputElement | null>(null);
+  const [excludedTypes, setExcludedTypes] = useState<string[]>(() => initialFiltersRef.current!.excludedTypes);
+  const [isExcludeTypesOpen, setIsExcludeTypesOpen] = useState(false);
+  const [excludeTypeSearch, setExcludeTypeSearch] = useState('');
+  const excludeTypesPopoverRef = useRef<HTMLDivElement | null>(null);
+  const excludeTypeInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>(() => initialFiltersRef.current!.selectedColor);
   const [selectedDeck, setSelectedDeck] = useState<string>(() => initialFiltersRef.current!.selectedDeck);
   const [onlyFoil, setOnlyFoil] = useState<boolean>(() => initialFiltersRef.current!.onlyFoil);
@@ -321,11 +456,13 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       setSelectedRarity(next.selectedRarity);
       setSelectedSet(next.selectedSet);
       setExcludedSets(next.excludedSets);
+      setExcludedTypes(next.excludedTypes);
       setSelectedColor(next.selectedColor);
       setSelectedDeck(next.selectedDeck);
       setOnlyFoil(next.onlyFoil);
       setSelectedCategoryTab(next.selectedCategoryTab);
       setIsExcludeSetsOpen(false);
+      setIsExcludeTypesOpen(false);
     }
   }, [currentFilterBinderId]);
 
@@ -354,6 +491,31 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     };
   }, [isExcludeSetsOpen]);
 
+  useEffect(() => {
+    if (!isExcludeTypesOpen) {
+      setExcludeTypeSearch('');
+      return;
+    }
+    const timer = setTimeout(() => excludeTypeInputRef.current?.focus(), 30);
+    const handleOutside = (e: MouseEvent) => {
+      if (excludeTypesPopoverRef.current && !excludeTypesPopoverRef.current.contains(e.target as Node)) {
+        setIsExcludeTypesOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsExcludeTypesOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isExcludeTypesOpen]);
+
   // Persist current binder's filters across refreshes
   useEffect(() => {
     if (activeFilterBinderIdRef.current !== currentFilterBinderId) return;
@@ -363,6 +525,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         selectedRarity,
         selectedSet,
         excludedSets,
+        excludedTypes,
         selectedColor,
         selectedDeck,
         onlyFoil,
@@ -376,6 +539,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     selectedRarity,
     selectedSet,
     excludedSets,
+    excludedTypes,
     selectedColor,
     selectedDeck,
     onlyFoil,
@@ -518,6 +682,8 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     return map;
   }, [binderFilteredCollection]);
 
+  const [typeCacheVersion, setTypeCacheVersion] = useState(0);
+
   // Pre-computed card search index to avoid repeated lowercasing and object lookups
   const cardSearchIndexMap = useMemo(() => {
     const map = new Map<string, {
@@ -526,6 +692,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       setKey: string;
       setNameLower: string;
       notesLower: string;
+      types: string[];
       colors: string[];
       colorGroup: 'W' | 'U' | 'B' | 'R' | 'G' | 'multi' | 'colorless' | 'land';
       oracleKey: string;
@@ -534,6 +701,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       const names = getCardNames(c);
       const effectiveColors = getCardEffectiveColors(c as any);
       const setIdentity = getCollectionCardSetIdentity(c);
+      const cardTypes = getCollectionCardTypes(c);
       const uniqueColors = Array.from(
         new Set(
           effectiveColors
@@ -547,13 +715,14 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
         setKey: setIdentity.key,
         setNameLower: setIdentity.name.toLowerCase(),
         notesLower: (c.notes || '').toLowerCase(),
+        types: cardTypes,
         colors: uniqueColors,
         colorGroup: getCardColorGroup(c as any),
         oracleKey: getCanonicalDeckCardKey(c),
       });
     }
     return map;
-  }, [binderFilteredCollection]);
+  }, [binderFilteredCollection, typeCacheVersion]);
 
   // Pre-computed card sorting metadata (numeric prices, total value, profit, cmc, colorRank, nameLower)
   // This enables blazing-fast typed numeric sort comparisons without hash lookups or string lowercase calls
@@ -593,6 +762,21 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       DeckService.refreshCollectionPrices(unpriced).catch(() => {});
     }
   }, [selectedBinderFilter, binderFilteredCollection, isRefreshingPrices]);
+
+  // Background-resolve full type lines (Legendary, Basic, secondary types) for cards stored with bare types
+  useEffect(() => {
+    if (!binderFilteredCollection || binderFilteredCollection.length === 0) return;
+    const controller = new AbortController();
+    resolveMissingCardTypesInBackground(binderFilteredCollection, {
+      signal: controller.signal,
+      onBatchResolved: () => {
+        if (!controller.signal.aborted) {
+          setTypeCacheVersion((v) => v + 1);
+        }
+      },
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [binderFilteredCollection]);
 
   // Statistics for currently viewed binder scope (memoized)
   const { totalCardsCount, totalFoilCount, totalMarketValue, totalAcquiredValue, totalGainLoss } = useMemo(() => {
@@ -766,13 +950,52 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     [excludedSetEntries]
   );
 
+  const availableTypeEntries = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of binderFilteredCollection) {
+      const idx = cardSearchIndexMap.get(c.id);
+      const types = idx?.types || getCollectionCardTypes(c);
+      const qty = c.quantity || 1;
+      for (const t of types) {
+        counts.set(t, (counts.get(t) || 0) + qty);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([key, count]) => {
+        const meta = MTG_CARD_TYPE_LABEL_MAP.get(key);
+        return {
+          key,
+          label: meta?.label || (key.charAt(0).toUpperCase() + key.slice(1)),
+          order: meta?.order ?? 999,
+          isSupplemental: Boolean(meta?.isSupplemental),
+          count,
+        };
+      })
+      .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  }, [binderFilteredCollection, cardSearchIndexMap]);
+
+  const excludedTypeSet = useMemo(() => new Set(excludedTypes), [excludedTypes]);
+
+  const supplementalTypeKeys = useMemo(() => {
+    return availableTypeEntries.filter((e) => e.isSupplemental).map((e) => e.key);
+  }, [availableTypeEntries]);
+
+  const allSupplementalTypesExcluded =
+    supplementalTypeKeys.length > 0 &&
+    supplementalTypeKeys.every((k) => excludedTypeSet.has(k));
+
+  const excludedTypeEntries = useMemo(() => {
+    if (excludedTypeSet.size === 0) return [];
+    return availableTypeEntries.filter((e) => excludedTypeSet.has(e.key));
+  }, [availableTypeEntries, excludedTypeSet]);
+
   // Deferred search query to prevent keyboard lag while typing
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Reset displayLimit whenever filters or sort criteria change
   useEffect(() => {
     setDisplayLimit(INITIAL_PAGE_SIZE);
-  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, excludedSets, selectedColor, selectedDeck, onlyFoil, sortBy, selectedCategoryTab]);
+  }, [selectedBinderFilter, deferredSearchQuery, selectedRarity, selectedSet, excludedSets, excludedTypes, selectedColor, selectedDeck, onlyFoil, sortBy, selectedCategoryTab]);
 
   // Fast filtered cards (memoized using pre-indexed search strings)
   const filteredCards = useMemo(() => {
@@ -790,6 +1013,11 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       if (selectedSet !== 'all' && item.setName !== selectedSet && item.set !== selectedSet) return false;
       if (excludedSetSet.size > 0 && idx) {
         if (excludedSetSet.has(idx.setKey) || excludedSetSet.has(idx.setNameLower)) {
+          return false;
+        }
+      }
+      if (excludedTypeSet.size > 0 && idx) {
+        if (idx.types.some((t) => excludedTypeSet.has(t))) {
           return false;
         }
       }
@@ -818,7 +1046,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
 
       return true;
     });
-  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, excludedSetSet, selectedColor, selectedDeck, crossDeckUsageMap, deckCardNamesMap, onlyFoil]);
+  }, [binderFilteredCollection, cardSearchIndexMap, deferredSearchQuery, selectedRarity, selectedSet, excludedSetSet, excludedTypeSet, selectedColor, selectedDeck, crossDeckUsageMap, deckCardNamesMap, onlyFoil]);
 
 
 
@@ -925,7 +1153,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     }
 
     return groups;
-  }, [sortedCards]);
+  }, [sortedCards, typeCacheVersion]);
 
   // Pre-computed category summaries to prevent O(N) calls on every render
   const categoryConfigs = useMemo(() => [
@@ -1163,6 +1391,10 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           setExcludedSets((prev) => prev.filter((k) => k !== idx.setKey && k !== idx.setNameLower));
           relaxedAny = true;
         }
+        if (excludedTypeSet.size > 0 && idx && idx.types.some((t) => excludedTypeSet.has(t))) {
+          setExcludedTypes((prev) => prev.filter((t) => !idx.types.includes(t)));
+          relaxedAny = true;
+        }
         if (selectedColor !== 'all' && idx) {
           const colorMatches =
             selectedColor === 'land'
@@ -1257,6 +1489,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
     selectedRarity,
     selectedSet,
     excludedSetSet,
+    excludedTypeSet,
     selectedColor,
     selectedDeck,
     onlyFoil,
@@ -1352,6 +1585,38 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       });
     });
   }, [startTransition, unstableAndConspiracyKeys, availableSetEntries, selectedSet]);
+
+  const updateExcludedTypes = useCallback((vals: string[]) => {
+    startTransition(() => {
+      setExcludedTypes(Array.from(new Set(vals.map((v) => v.toLowerCase().trim()).filter(Boolean))));
+    });
+  }, [startTransition]);
+
+  const toggleExcludedType = useCallback((typeKey: string) => {
+    const normalized = typeKey.toLowerCase().trim();
+    if (!normalized) return;
+    startTransition(() => {
+      setExcludedTypes((prev) =>
+        prev.includes(normalized)
+          ? prev.filter((t) => t !== normalized)
+          : [...prev, normalized]
+      );
+    });
+  }, [startTransition]);
+
+  const toggleSupplementalTypes = useCallback(() => {
+    if (supplementalTypeKeys.length === 0) return;
+    startTransition(() => {
+      setExcludedTypes((prev) => {
+        const keySet = new Set(supplementalTypeKeys);
+        const allHidden = supplementalTypeKeys.every((k) => prev.includes(k));
+        if (allHidden) {
+          return prev.filter((k) => !keySet.has(k));
+        }
+        return Array.from(new Set([...prev, ...supplementalTypeKeys]));
+      });
+    });
+  }, [startTransition, supplementalTypeKeys]);
 
   const updateColor = useCallback((val: string) => {
     startTransition(() => {
@@ -1899,7 +2164,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
       </div>
 
       {/* Search and Filters Bar (Sticky on desktop for fast filtering in large binders) */}
-      <div className={`md:sticky md:top-16 ${isExcludeSetsOpen ? 'z-40' : 'z-20'} bg-slate-900/95 backdrop-blur-md border border-slate-800 p-3.5 sm:p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-visible`}>
+      <div className={`md:sticky md:top-16 ${(isExcludeSetsOpen || isExcludeTypesOpen) ? 'z-40' : 'z-20'} bg-slate-900/95 backdrop-blur-md border border-slate-800 p-3.5 sm:p-4 rounded-2xl shadow-xl space-y-3 max-w-full overflow-visible`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {/* Search box */}
           <div className="relative flex-1 min-w-0">
@@ -2005,7 +2270,10 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
             <div className="relative shrink-0" ref={excludeSetsPopoverRef}>
               <button
                 type="button"
-                onClick={() => setIsExcludeSetsOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsExcludeTypesOpen(false);
+                  setIsExcludeSetsOpen((prev) => !prev);
+                }}
                 className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
                   excludedSets.length > 0
                     ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80 font-semibold'
@@ -2216,6 +2484,215 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Exclude Card Types Dropdown Popover */}
+            <div className="relative shrink-0" ref={excludeTypesPopoverRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsExcludeSetsOpen(false);
+                  setIsExcludeTypesOpen((prev) => !prev);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                  excludedTypes.length > 0
+                    ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80 font-semibold'
+                    : isExcludeTypesOpen
+                      ? 'bg-slate-800 border-slate-700 text-slate-100'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                }`}
+                aria-expanded={isExcludeTypesOpen}
+                aria-label="Exclude card types from binder view"
+                title={
+                  excludedTypeEntries.length > 0
+                    ? `Excluding types: ${excludedTypeEntries.map((e) => e.label).join(', ')}`
+                    : 'Filter out specific card types (e.g. Conspiracy, Plane, Scheme, Vanguard)'
+                }
+              >
+                <EyeOff className={`w-3.5 h-3.5 ${excludedTypes.length > 0 ? 'text-rose-400' : 'text-slate-400'}`} />
+                <span>
+                  {excludedTypes.length > 0
+                    ? `Hide ${excludedTypes.length} ${excludedTypes.length === 1 ? 'Type' : 'Types'}`
+                    : 'Exclude Types'}
+                </span>
+                <ChevronDown className={`w-3 h-3 transition-transform ${isExcludeTypesOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {isExcludeTypesOpen && (
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-[min(20rem,calc(100vw-2rem))] sm:w-80 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl z-50 overflow-hidden">
+                  <div className="px-3 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <EyeOff className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Filter Out Card Types</span>
+                    </span>
+                    {excludedTypes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateExcludedTypes([])}
+                        className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                      >
+                        Show all types
+                      </button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const q = excludeTypeSearch.trim().toLowerCase();
+                    const filteredTypeEntries = availableTypeEntries.filter((entry) => {
+                      if (!q) return true;
+                      return (
+                        entry.label.toLowerCase().includes(q) ||
+                        entry.key.includes(q)
+                      );
+                    });
+                    const orderedTypeEntries = [...filteredTypeEntries].sort((a, b) => {
+                      const aEx = excludedTypeSet.has(a.key);
+                      const bEx = excludedTypeSet.has(b.key);
+                      if (aEx !== bEx) return aEx ? -1 : 1;
+                      return a.order - b.order || a.label.localeCompare(b.label);
+                    });
+                    const unexcludedTypeMatches = orderedTypeEntries.filter(
+                      (e) => !excludedTypeSet.has(e.key)
+                    );
+
+                    const excludeMatchingTypes = () => {
+                      if (unexcludedTypeMatches.length === 0) return;
+                      updateExcludedTypes([...excludedTypes, ...unexcludedTypeMatches.map((e) => e.key)]);
+                    };
+
+                    return (
+                      <>
+                        <div className="p-2.5 border-b border-slate-800/80 space-y-2">
+                          <div className="relative">
+                            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              ref={excludeTypeInputRef}
+                              type="text"
+                              value={excludeTypeSearch}
+                              onChange={(e) => setExcludeTypeSearch(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && q && orderedTypeEntries.length > 0) {
+                                  e.preventDefault();
+                                  if (orderedTypeEntries.length === 1) {
+                                    toggleExcludedType(orderedTypeEntries[0].key);
+                                  } else if (unexcludedTypeMatches.length > 0) {
+                                    excludeMatchingTypes();
+                                  }
+                                }
+                              }}
+                              placeholder="Search types (e.g. Conspiracy, Plane, Scheme)..."
+                              className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500/70 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                            />
+                            {excludeTypeSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setExcludeTypeSearch('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                aria-label="Clear type filter search"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+
+                          {q && unexcludedTypeMatches.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={excludeMatchingTypes}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-950/70 text-[11px] font-semibold text-rose-200 transition-colors cursor-pointer"
+                            >
+                              <span className="truncate">
+                                Hide {unexcludedTypeMatches.length === 1 ? `"${unexcludedTypeMatches[0].label}"` : `all ${unexcludedTypeMatches.length} matching types`}
+                              </span>
+                              <span className="text-[10px] font-mono text-rose-300/80 shrink-0">Enter</span>
+                            </button>
+                          )}
+
+                          {supplementalTypeKeys.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={toggleSupplementalTypes}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                                allSupplementalTypesExcluded
+                                  ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80'
+                                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {allSupplementalTypesExcluded
+                                  ? 'Non-Deck Types Hidden'
+                                  : 'Hide Conspiracy, Plane, Scheme…'}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                                {allSupplementalTypesExcluded ? 'Click to show' : `${supplementalTypeKeys.length} ${supplementalTypeKeys.length === 1 ? 'type' : 'types'}`}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/50">
+                          {orderedTypeEntries.length === 0 ? (
+                            <div className="py-6 px-3 text-center text-xs text-slate-500">
+                              {availableTypeEntries.length === 0
+                                ? 'No card types detected in this binder yet.'
+                                : <>No card types in this binder match &ldquo;{excludeTypeSearch.trim()}&rdquo;.</>}
+                            </div>
+                          ) : (
+                            orderedTypeEntries.map((entry) => {
+                              const isExcluded = excludedTypeSet.has(entry.key);
+                              return (
+                                <label
+                                  key={entry.key}
+                                  className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer transition-colors ${
+                                    isExcluded ? 'bg-rose-950/25 hover:bg-rose-950/40' : 'hover:bg-slate-800/60'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isExcluded}
+                                    onChange={() => toggleExcludedType(entry.key)}
+                                    className="rounded border-slate-700 bg-slate-950 text-rose-500 focus:ring-0 shrink-0"
+                                  />
+                                  <span
+                                    className={`text-xs flex-1 truncate ${
+                                      isExcluded ? 'text-rose-200 line-through decoration-rose-400/70' : 'text-slate-200'
+                                    }`}
+                                  >
+                                    {entry.label}
+                                  </span>
+                                  {entry.isSupplemental && (
+                                    <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                                      Extra
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-mono text-slate-500 tabular-nums shrink-0">
+                                    {entry.count}
+                                  </span>
+                                </label>
+                              );
+                            })
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
+
+                  <div className="px-3 py-2 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      {excludedTypeEntries.length > 0
+                        ? `Hiding ${excludedTypeEntries.length} ${excludedTypeEntries.length === 1 ? 'type' : 'types'}`
+                        : 'Select types to hide'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsExcludeTypesOpen(false)}
+                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             {/* Color Filter */}
             <select
               value={selectedColor}
@@ -2326,33 +2803,65 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
           </div>
         </div>
 
-        {/* Active Excluded Sets Bar */}
-        {excludedSetEntries.length > 0 && (
-          <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-800/60 text-[11px]">
-            <span className="text-slate-400 flex items-center gap-1 mr-0.5">
-              <EyeOff className="w-3 h-3 text-rose-400" />
-              <span>Hiding sets:</span>
-            </span>
-            {excludedSetEntries.map((entry) => (
-              <button
-                key={entry.key}
-                type="button"
-                onClick={() => toggleExcludedSet(entry)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 transition-colors cursor-pointer"
-                title={`Click to show ${entry.name} cards again`}
-              >
-                <SetIcon setCode={entry.code} setName={entry.name} className="w-3 h-3 shrink-0" />
-                <span className="truncate max-w-[150px]">{entry.name}</span>
-                <X className="w-3 h-3 text-rose-400 shrink-0" />
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => updateExcludedSets([])}
-              className="text-slate-400 hover:text-emerald-300 underline ml-1 cursor-pointer"
-            >
-              Show all
-            </button>
+        {/* Active Excluded Sets & Types Bars */}
+        {(excludedSetEntries.length > 0 || excludedTypeEntries.length > 0) && (
+          <div className="space-y-1.5 pt-2 border-t border-slate-800/60 text-[11px]">
+            {excludedSetEntries.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-slate-400 flex items-center gap-1 mr-0.5">
+                  <EyeOff className="w-3 h-3 text-rose-400" />
+                  <span>Hiding sets:</span>
+                </span>
+                {excludedSetEntries.map((entry) => (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    onClick={() => toggleExcludedSet(entry)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 transition-colors cursor-pointer"
+                    title={`Click to show ${entry.name} cards again`}
+                  >
+                    <SetIcon setCode={entry.code} setName={entry.name} className="w-3 h-3 shrink-0" />
+                    <span className="truncate max-w-[150px]">{entry.name}</span>
+                    <X className="w-3 h-3 text-rose-400 shrink-0" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => updateExcludedSets([])}
+                  className="text-slate-400 hover:text-emerald-300 underline ml-1 cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            )}
+
+            {excludedTypeEntries.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-slate-400 flex items-center gap-1 mr-0.5">
+                  <EyeOff className="w-3 h-3 text-rose-400" />
+                  <span>Hiding types:</span>
+                </span>
+                {excludedTypeEntries.map((entry) => (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    onClick={() => toggleExcludedType(entry.key)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 transition-colors cursor-pointer"
+                    title={`Click to show ${entry.label} cards again`}
+                  >
+                    <span className="truncate max-w-[150px]">{entry.label}</span>
+                    <X className="w-3 h-3 text-rose-400 shrink-0" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => updateExcludedTypes([])}
+                  className="text-slate-400 hover:text-emerald-300 underline ml-1 cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2905,35 +3414,19 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                                       </button>
                                     ) : null}
                                     {(() => {
-                                      const frontT = getCardFrontTypeLine(card);
-                                      const rawType = (card.type_line || '').trim();
-                                      const cachedCard = getCardFromLocalCache(card.scryfallId || card.name);
-                                      const cachedTypeLine = (
-                                        cachedCard?.card_faces?.[0]?.type_line ||
-                                        cachedCard?.type_line ||
-                                        ''
-                                      ).trim();
-                                      const rawLower = rawType.toLowerCase();
-                                      const isRawGenericOrMissing =
-                                        !rawType ||
-                                        rawLower === 'no card type found' ||
-                                        rawLower === 'card' ||
-                                        (rawLower === 'creature' && frontT !== 'creature') ||
-                                        (frontT.includes('legendary') && !rawLower.includes('legendary'));
+                                      const resolved = getResolvedCollectionCardTypeLine(card);
+                                      const frontRaw = resolved
+                                        ? resolved.split(/\s*\/\/\s*/)[0].split(/\s*[—–]\s*/)[0].trim()
+                                        : '';
+                                      const frontT = !frontRaw ? getCardFrontTypeLine(card) : '';
                                       const formatTypeTitle = (t: string) =>
                                         t
-                                          .split('—')[0]
+                                          .split(/\s*[—–]\s*/)[0]
                                           .trim()
                                           .split(/\s+/)
                                           .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
                                           .join(' ');
-                                      const displayType = !isRawGenericOrMissing
-                                        ? rawType.split('—')[0].trim()
-                                        : cachedTypeLine && !['no card type found', 'card'].includes(cachedTypeLine.toLowerCase())
-                                          ? cachedTypeLine.split('—')[0].trim()
-                                          : frontT
-                                            ? formatTypeTitle(frontT)
-                                            : '';
+                                      const displayType = frontRaw || (frontT ? formatTypeTitle(frontT) : '');
                                       return displayType ? (
                                         <span className="text-xs text-slate-400 hidden md:inline truncate">
                                           · {displayType}
@@ -3143,6 +3636,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
               selectedRarity !== 'all' ||
               selectedSet !== 'all' ||
               excludedSets.length > 0 ||
+              excludedTypes.length > 0 ||
               selectedColor !== 'all' ||
               selectedDeck !== 'all' ||
               onlyFoil
@@ -3154,7 +3648,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                 </h3>
                 <p className="text-xs max-w-sm mx-auto text-slate-500">
                   {hasActiveFilters
-                    ? 'Try adjusting or clearing your search and color, deck, set, excluded sets, rarity, or foil filters.'
+                    ? 'Try adjusting or clearing your search and color, deck, set, excluded sets/types, rarity, or foil filters.'
                     : 'Search cards and click "Add to Collection" to catalog your physical or digital Magic cards.'}
                 </p>
                 {hasActiveFilters ? (
@@ -3165,6 +3659,7 @@ export const CollectionManager: React.FC<CollectionManagerProps> = ({
                       updateRarity('all');
                       updateSet('all');
                       updateExcludedSets([]);
+                      updateExcludedTypes([]);
                       updateColor('all');
                       updateDeckFilter('all');
                       updateOnlyFoil(false);

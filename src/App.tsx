@@ -23,7 +23,7 @@ import type { AuthMode } from './components/AuthModal';
 import { getCardImageUrl, getCardBackImageUrl, cardByIdCache } from './services/api';
 import { GamechangerService } from './services/gamechangerService';
 import { scrollToTop } from './utils/scrollUtils';
-import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
+import { canHaveAnyNumberOfCopies, getDeckCommander, isCardGamechanger, getCardGamechangerCategory, isCardLegalInCommander, sortWUBRG, cardCanBeFoil, cardCanBeNonfoil } from './utils/deckUtils';
 import { getTcgplayerMarketPrice } from './utils/priceUtils';
 import { isSameCardVersionAndFinish, isSameCardPrinting, combineCollectionCards } from './utils/cardUtils';
 import { getCardNames } from './utils/cardNameUtils';
@@ -802,6 +802,8 @@ export default function App() {
         is_game_changer: isCardGamechanger(card),
         isGameChanger: isCardGamechanger(card),
         IsGameChanger: isCardGamechanger(card),
+        game_changer_category: getCardGamechangerCategory(card),
+        gameChangerCategory: getCardGamechangerCategory(card),
       };
       currentCards.push(newCard);
     }
@@ -953,8 +955,11 @@ export default function App() {
         rarity: item.rarity,
         imageUrl: item.imageUrl,
         priceUsd: item.currentPriceUsd,
-        isGamechanger: Boolean((item as any).game_changer),
-        game_changer: Boolean((item as any).game_changer),
+        isGamechanger: isCardGamechanger(item),
+        game_changer: isCardGamechanger(item),
+        is_game_changer: isCardGamechanger(item),
+        game_changer_category: getCardGamechangerCategory(item),
+        gameChangerCategory: getCardGamechangerCategory(item),
       };
       currentCards.push(newCard);
     }
@@ -1062,6 +1067,11 @@ export default function App() {
         promo_types: card.promo_types,
         foil: card.foil,
         nonfoil: card.nonfoil,
+        isGamechanger: isCardGamechanger(card),
+        game_changer: isCardGamechanger(card),
+        is_game_changer: isCardGamechanger(card),
+        game_changer_category: getCardGamechangerCategory(card),
+        gameChangerCategory: getCardGamechangerCategory(card),
         addedAt: Date.now(),
       };
       await DeckService.saveCollectionCard(newColCard, saveOptions);

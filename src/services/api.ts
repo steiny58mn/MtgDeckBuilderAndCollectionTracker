@@ -2,7 +2,7 @@ import type React from 'react';
 import { ScryfallCard } from '../types/mtg';
 import { getApiBaseUrl, apiFetch, DEFAULT_PROD_API_URL } from '../config/apiConfig';
 import { GamechangerService } from './gamechangerService';
-import { getPartnerApiQuery, getCardPartnerInfo, getCandidatePartnerNames, filterAvailablePartners, sortCardsByName, setCardCacheLookup } from '../utils/deckUtils';
+import { getPartnerApiQuery, getCardPartnerInfo, getCandidatePartnerNames, filterAvailablePartners, sortCardsByName, setCardCacheLookup, setFullTypeCacheLookup, isBareStrippedCardType, isInvalidCardType } from '../utils/deckUtils';
 import { filterPaperCardsOnly, isDigitalOnlyCard } from '../utils/cardUtils';
 import {
   KNOWN_CONSPIRACY_NAMES,
@@ -110,21 +110,11 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
     image_uris = c.card_faces[0].image_uris;
   }
 
-  const isGc = Boolean(
-    c.isGameChanger === true ||
-    c.isGameChanger === 'true' ||
-    c.IsGameChanger === true ||
-    c.IsGameChanger === 'true' ||
-    c.isGamechanger === true ||
-    c.isGamechanger === 'true' ||
-    c.is_gamechanger === true ||
-    c.is_gamechanger === 'true' ||
-    c.game_changer === true ||
-    c.game_changer === 'true' ||
-    c.is_game_changer === true ||
-    c.is_game_changer === 'true' ||
-    c.gameChanger === true
-  );
+  const rawIsGc = GamechangerService.extractIsGamechanger(c);
+  const rawGcCategory = GamechangerService.extractGamechangerCategory(c);
+  const verifiedGc = GamechangerService.getVerifiedStatus(c);
+  const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : rawIsGc;
+  const gcCategory = rawGcCategory ?? verifiedGc?.category ?? GamechangerService.getKnownCategory(c.name) ?? null;
 
   const rawType = (c.type_line || c.type || c.typeLine || '').trim();
   const isTypeInvalid = !rawType || rawType.toLowerCase() === 'no card type found' || rawType.toLowerCase() === 'card';
@@ -136,10 +126,24 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
   // Authoritative check for Conspiracies (all 25 MTG conspiracy cards)
   if (isConspiracyCardName(c.name)) {
     type_line = 'Conspiracy';
-  } else if (!type_line || isTypeInvalid) {
+  } else {
     const known = getKnownCardType(c.name);
-    if (known) {
-      type_line = known;
+    if (!type_line || isTypeInvalid) {
+      if (known) {
+        type_line = known;
+      }
+    }
+    const cardId = c.scryfall_id || c.id;
+    const isScryfallNative = c.object === 'card' || Boolean(c.scryfall_uri);
+    if (isScryfallNative && type_line && !isTypeInvalid) {
+      recordVerifiedFullTypeLine(c.name, cardId, type_line);
+    } else if (!type_line || isTypeInvalid || isBareStrippedCardType(type_line, c.name)) {
+      const cachedFull = getCachedFullTypeLine(c.name, cardId);
+      if (cachedFull && !isInvalidCardType(cachedFull)) {
+        type_line = cachedFull;
+      }
+    } else if (type_line && !isBareStrippedCardType(type_line, c.name) && (type_line.includes('—') || type_line.toLowerCase().includes('legendary') || type_line.toLowerCase().includes('basic'))) {
+      recordVerifiedFullTypeLine(c.name, cardId, type_line);
     }
   }
 
@@ -181,6 +185,8 @@ export function normalizeFrostpointCard(c: any): ScryfallCard {
     game_changer: isGc,
     is_game_changer: isGc,
     gameChanger: isGc,
+    game_changer_category: gcCategory,
+    gameChangerCategory: gcCategory,
     foil: c.foil !== undefined ? Boolean(c.foil) : (Array.isArray(c.finishes) ? c.finishes.includes('foil') : undefined),
     nonfoil: c.nonfoil !== undefined ? Boolean(c.nonfoil) : (Array.isArray(c.finishes) ? c.finishes.includes('nonfoil') : undefined),
     finishes: Array.isArray(c.finishes) ? c.finishes : undefined,
@@ -245,10 +251,123 @@ const fallbackCache = new Map<string, any>();
 
 // Local cache for card lookup and details to prevent extraneous DB reads
 const LOCAL_CARD_CACHE_KEY = 'fp_db_card_cache_v1';
+const FULL_TYPE_CACHE_KEY = 'fp_full_type_cache_v1';
 export const localCardCache = new Map<string, ScryfallCard>();
 const autocompleteCache = new Map<string, { items: string[]; timestamp: number }>();
 const printsCache = new Map<string, ScryfallCard[]>();
 export const cardByIdCache = new Map<string, ScryfallCard>();
+export const fullTypeCache = new Map<string, string>();
+let persistFullTypesTimer: ReturnType<typeof setTimeout> | null = null;
+
+function persistFullTypes() {
+  if (typeof window === 'undefined') return;
+  if (persistFullTypesTimer) {
+    clearTimeout(persistFullTypesTimer);
+  }
+  persistFullTypesTimer = setTimeout(() => {
+    persistFullTypesTimer = null;
+    try {
+      const obj: Record<string, string> = {};
+      let count = 0;
+      for (const [k, v] of fullTypeCache.entries()) {
+        if (!k.startsWith('id:') && v) {
+          obj[k] = v;
+          count++;
+          if (count >= 6000) break;
+        }
+      }
+      localStorage.setItem(FULL_TYPE_CACHE_KEY, JSON.stringify(obj));
+    } catch {}
+  }, 600);
+}
+
+export function recordVerifiedFullTypeLine(
+  name?: string,
+  scryfallId?: string,
+  typeLine?: string
+): void {
+  if (!typeLine || isInvalidCardType(typeLine)) return;
+  const cleanType = typeLine.trim();
+  if (scryfallId && typeof scryfallId === 'string') {
+    fullTypeCache.set(`id:${scryfallId.toLowerCase().trim()}`, cleanType);
+  }
+  if (name && typeof name === 'string') {
+    const exact = name.toLowerCase().trim();
+    const front = exact.split(/\s*\/\/\s*/)[0].trim();
+    const canonical = getCanonicalCardName(name).toLowerCase().trim();
+    const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
+    const stripExact = stripCardQuotes(exact).toLowerCase();
+    const stripFront = stripCardQuotes(front).toLowerCase();
+    if (exact) fullTypeCache.set(exact, cleanType);
+    if (front) fullTypeCache.set(front, cleanType);
+    if (canonical) fullTypeCache.set(canonical, cleanType);
+    if (canonicalFront) fullTypeCache.set(canonicalFront, cleanType);
+    if (stripExact) fullTypeCache.set(stripExact, cleanType);
+    if (stripFront) fullTypeCache.set(stripFront, cleanType);
+  }
+}
+
+export function getCachedFullTypeLine(name?: string, scryfallId?: string): string | undefined {
+  if (scryfallId && typeof scryfallId === 'string') {
+    const cleanId = scryfallId.toLowerCase().trim();
+    const byId = fullTypeCache.get(`id:${cleanId}`);
+    if (byId) return byId;
+    const cachedObj = cardByIdCache.get(cleanId);
+    const objType = (cachedObj?.card_faces?.[0]?.type_line || cachedObj?.type_line || '').trim();
+    if (objType && !isInvalidCardType(objType) && !isBareStrippedCardType(objType, name || cachedObj?.name)) {
+      return objType;
+    }
+  }
+  if (!name || typeof name !== 'string') return undefined;
+  const trimmed = name.trim().toLowerCase();
+  const front = trimmed.split(/\s*\/\/\s*/)[0].trim();
+  const canonical = getCanonicalCardName(name).toLowerCase().trim();
+  const canonicalFront = canonical.split(/\s*\/\/\s*/)[0].trim();
+  const stripQuotes = stripCardQuotes(trimmed).toLowerCase();
+  const stripQuotesFront = stripCardQuotes(front).toLowerCase();
+  const normQuotes = normalizeCardQuotes(trimmed).toLowerCase();
+  const normQuotesFront = normalizeCardQuotes(front).toLowerCase();
+
+  const fromMap =
+    fullTypeCache.get(trimmed) ||
+    fullTypeCache.get(front) ||
+    fullTypeCache.get(canonical) ||
+    fullTypeCache.get(canonicalFront) ||
+    fullTypeCache.get(normQuotes) ||
+    fullTypeCache.get(normQuotesFront) ||
+    fullTypeCache.get(stripQuotes) ||
+    fullTypeCache.get(stripQuotesFront);
+  if (fromMap) return fromMap;
+
+  const cachedByName =
+    localCardCache.get(trimmed) ||
+    localCardCache.get(front) ||
+    localCardCache.get(canonical) ||
+    localCardCache.get(canonicalFront) ||
+    localCardCache.get(normQuotes) ||
+    localCardCache.get(stripQuotes);
+  const nameObjType = (cachedByName?.card_faces?.[0]?.type_line || cachedByName?.type_line || '').trim();
+  if (nameObjType && !isInvalidCardType(nameObjType) && !isBareStrippedCardType(nameObjType, name)) {
+    return nameObjType;
+  }
+  return undefined;
+}
+
+if (typeof window !== 'undefined') {
+  try {
+    const rawTypes = localStorage.getItem(FULL_TYPE_CACHE_KEY);
+    if (rawTypes) {
+      const parsedTypes = JSON.parse(rawTypes);
+      if (parsedTypes && typeof parsedTypes === 'object') {
+        for (const [k, v] of Object.entries(parsedTypes)) {
+          if (typeof v === 'string' && v.trim()) {
+            fullTypeCache.set(k, v.trim());
+          }
+        }
+      }
+    }
+  } catch {}
+}
 
 export function getCardFromLocalCache(nameOrId: string): ScryfallCard | undefined {
   if (!nameOrId || typeof nameOrId !== 'string') return undefined;
@@ -274,8 +393,9 @@ export function getCardFromLocalCache(nameOrId: string): ScryfallCard | undefine
   );
 }
 
-// Wire up global lookup in deckUtils so getCardFrontTypeLine can seamlessly access localCardCache
+// Wire up global lookup in deckUtils so getCardFrontTypeLine can seamlessly access localCardCache and fullTypeCache
 setCardCacheLookup(getCardFromLocalCache);
+setFullTypeCacheLookup(getCachedFullTypeLine);
 
 // Initialize persistent card cache from localStorage
 if (typeof window !== 'undefined') {
@@ -1231,7 +1351,13 @@ export async function fetchBatchCardsCollection(
     ) : null;
     const cached = cachedById || cachedByName;
 
-    if (cached) {
+    const cachedNeedsRichType = Boolean(
+      cached &&
+      isBareStrippedCardType(cached.type_line, cached.name) &&
+      !getCachedFullTypeLine(cached.name, cached.id)
+    );
+
+    if (cached && !cachedNeedsRichType) {
       if (cached.id) cardMap.set(cached.id.toLowerCase(), cached);
       if (exact) cardMap.set(exact, cached);
       if (front) cardMap.set(front, cached);
@@ -1392,7 +1518,7 @@ export async function fetchBatchCardsCollection(
     if (onProgress) onProgress(resolvedCount, totalCount);
   }
 
-  // 2. Identify any items still unresolved in cardMap
+  // 2. Identify any items still unresolved OR having bare/stripped single-word types (e.g. "Creature" without Legendary/subtypes)
   const unresolvedItems: BatchCardFetchItem[] = [];
   for (const item of itemsToFetch) {
     const rawId = (item.id && uuidRegex.test(item.id)) ? item.id.toLowerCase() : (item.scryfallId && uuidRegex.test(item.scryfallId)) ? item.scryfallId.toLowerCase() : '';
@@ -1406,23 +1532,27 @@ export async function fetchBatchCardsCollection(
     const stripQuotes = stripCardQuotes(exact).toLowerCase();
     const stripQuotesFront = stripCardQuotes(front).toLowerCase();
 
-    const isResolved = rawId
-      ? Boolean(cardMap.has(rawId) || cardByIdCache.has(rawId))
-      : Boolean(
-          (setCode && collNum && cardMap.has(`${setCode}|${collNum}`)) ||
-          (setCode && exact && cardMap.has(`${exact}|${setCode}`)) ||
-          (setCode && front && cardMap.has(`${front}|${setCode}`)) ||
-          (setCode && canonicalFront && cardMap.has(`${canonicalFront}|${setCode}`)) ||
-          (setCode && stripQuotesFront && cardMap.has(`${stripQuotesFront}|${setCode}`)) ||
-          cardMap.has(exact) ||
-          cardMap.has(front) ||
-          cardMap.has(canonical) ||
-          cardMap.has(canonicalFront) ||
-          cardMap.has(stripQuotes) ||
-          cardMap.has(stripQuotesFront)
-        );
+    const matchedCard =
+      (rawId ? (cardMap.get(rawId) || cardByIdCache.get(rawId)) : undefined) ||
+      (setCode && collNum ? cardMap.get(`${setCode}|${collNum}`) : undefined) ||
+      (setCode && exact ? cardMap.get(`${exact}|${setCode}`) : undefined) ||
+      (setCode && front ? cardMap.get(`${front}|${setCode}`) : undefined) ||
+      (setCode && canonicalFront ? cardMap.get(`${canonicalFront}|${setCode}`) : undefined) ||
+      (setCode && stripQuotesFront ? cardMap.get(`${stripQuotesFront}|${setCode}`) : undefined) ||
+      cardMap.get(exact) ||
+      cardMap.get(front) ||
+      cardMap.get(canonical) ||
+      cardMap.get(canonicalFront) ||
+      cardMap.get(stripQuotes) ||
+      cardMap.get(stripQuotesFront);
 
-    if (!isResolved) {
+    const needsRichType = Boolean(
+      matchedCard &&
+      isBareStrippedCardType(matchedCard.type_line, matchedCard.name) &&
+      !getCachedFullTypeLine(matchedCard.name, matchedCard.id)
+    );
+
+    if (!matchedCard || needsRichType) {
       unresolvedItems.push(item);
     }
   }
@@ -1446,7 +1576,7 @@ export async function fetchBatchCardsCollection(
     }));
   }
 
-  // 3. Fallback to Scryfall for unresolved items with strict rate-limiting (100ms) and retry resilience
+  // 3. Fallback to Scryfall for unresolved items (or stripped types) with strict rate-limiting (100ms) and retry resilience
   if (unresolvedItems.length > 0) {
     const scryChunkSize = 75;
     for (let i = 0; i < unresolvedItems.length; i += scryChunkSize) {
@@ -1535,7 +1665,142 @@ export async function fetchBatchCardsCollection(
   }
 
   persistLocalCards();
+  persistFullTypes();
   return cardMap;
+}
+
+const activeTypeResolutionKeys = new Set<string>();
+
+/**
+ * Resolves full authoritative type lines (including Legendary, Basic, multi-types, and subtypes)
+ * from Scryfall /cards/collection for any cards whose stored type_line is missing or bare single-word
+ * (e.g. "Creature" instead of "Legendary Creature — Phyrexian Horror").
+ * Caches every verified result in localStorage so each card is fetched at most once.
+ */
+export async function resolveMissingCardTypesInBackground(
+  cards: Array<{
+    name?: string;
+    scryfallId?: string;
+    id?: string;
+    type_line?: string;
+    typeLine?: string;
+  }>,
+  options?: { onBatchResolved?: () => void; signal?: AbortSignal }
+): Promise<number> {
+  if (!Array.isArray(cards) || cards.length === 0) return 0;
+
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const highPriority: Array<{ key: string; identifier: { id: string } | { name: string }; name: string; scryfallId?: string }> = [];
+  const lowPriority: Array<{ key: string; identifier: { id: string } | { name: string }; name: string; scryfallId?: string }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const c of cards) {
+    if (!c || !c.name) continue;
+    if (isConspiracyCardName(c.name) || getKnownCardType(c.name)) continue;
+
+    const rawType = (c.type_line || c.typeLine || '').trim();
+    const scryId = (c.scryfallId && uuidRegex.test(c.scryfallId))
+      ? c.scryfallId.toLowerCase()
+      : (c.id && uuidRegex.test(c.id))
+        ? c.id.toLowerCase()
+        : undefined;
+
+    const needsCheck =
+      !rawType ||
+      isInvalidCardType(rawType) ||
+      isBareStrippedCardType(rawType, c.name);
+    if (!needsCheck) continue;
+
+    // Already verified in persistent fullTypeCache or rich localCardCache?
+    if (getCachedFullTypeLine(c.name, scryId)) continue;
+
+    const canonical = getCanonicalCardName(c.name).trim();
+    const front = canonical.split(/\s*\/\/\s*/)[0].trim();
+    if (!front) continue;
+
+    const dedupeKey = front.toLowerCase();
+    if (seenKeys.has(dedupeKey) || activeTypeResolutionKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const entry = {
+      key: dedupeKey,
+      identifier: scryId ? { id: scryId } : { name: front },
+      name: front,
+      scryfallId: scryId,
+    };
+
+    const rawLower = rawType.toLowerCase();
+    if (!rawType || rawLower === 'creature' || rawLower === 'planeswalker' || rawLower === 'battle') {
+      highPriority.push(entry);
+    } else {
+      lowPriority.push(entry);
+    }
+  }
+
+  const queue = [...highPriority, ...lowPriority];
+  if (queue.length === 0) return 0;
+
+  let resolvedTotal = 0;
+  const chunkSize = 75;
+
+  for (let i = 0; i < queue.length; i += chunkSize) {
+    if (options?.signal?.aborted) break;
+    const chunk = queue.slice(i, i + chunkSize);
+    chunk.forEach((item) => activeTypeResolutionKeys.add(item.key));
+
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      if (options?.signal?.aborted) {
+        chunk.forEach((item) => activeTypeResolutionKeys.delete(item.key));
+        break;
+      }
+    }
+
+    try {
+      const fetchBatch = () =>
+        fetch('https://api.scryfall.com/cards/collection', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ identifiers: chunk.map((it) => it.identifier) }),
+          signal: options?.signal,
+        });
+
+      let res = await fetchBatch().catch(() => null);
+      if (res && res.status === 429) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        if (!options?.signal?.aborted) {
+          res = await fetchBatch().catch(() => null);
+        }
+      }
+
+      if (res && res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && Array.isArray(json.data) && json.data.length > 0) {
+          let batchUpdated = 0;
+          for (const raw of json.data) {
+            const norm = normalizeFrostpointCard(raw);
+            if (norm && norm.name && norm.type_line && !isInvalidCardType(norm.type_line)) {
+              recordVerifiedFullTypeLine(norm.name, norm.id, norm.type_line);
+              registerCardInLocalCache(norm);
+              batchUpdated++;
+            }
+          }
+          if (batchUpdated > 0) {
+            resolvedTotal += batchUpdated;
+            persistFullTypes();
+            persistLocalCards();
+            options?.onBatchResolved?.();
+          }
+        }
+      }
+    } catch {
+      // Non-fatal background enrichment
+    } finally {
+      chunk.forEach((item) => activeTypeResolutionKeys.delete(item.key));
+    }
+  }
+
+  return resolvedTotal;
 }
 export function toHighResImageUrl(url?: string, scryfallId?: string, name?: string): string {
   if (url && typeof url === 'string' && url.trim() !== '') {

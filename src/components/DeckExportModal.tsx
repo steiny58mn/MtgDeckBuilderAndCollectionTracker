@@ -60,7 +60,7 @@ import {
 } from '../utils/deckImport';
 import { fetchBatchCardsCollection, getCardFromLocalCache } from '../services/api';
 import { getCanonicalCardName, isConspiracyCardName, getKnownCardType } from '../utils/cardNameUtils';
-import { getCardFrontTypeLine, isInvalidCardType } from '../utils/deckUtils';
+import { getCardFrontTypeLine, isInvalidCardType, isCardGamechanger, getCardGamechangerCategory } from '../utils/deckUtils';
 import { DeckService } from '../services/deckService';
 
 export interface UploadedBatchDeckItem {
@@ -141,8 +141,11 @@ const resolveDeckCardEntry = (
     priceUsd: matchedScry?.prices?.usd ? parseFloat(matchedScry.prices.usd) : undefined,
     priceUsdFoil: matchedScry?.prices?.usd_foil ? parseFloat(matchedScry.prices.usd_foil) : undefined,
     isFoil: entry.isFoil,
-    isGamechanger: Boolean(matchedScry?.game_changer),
-    game_changer: Boolean(matchedScry?.game_changer),
+    isGamechanger: isCardGamechanger(matchedScry) || isCardGamechanger(entry),
+    game_changer: isCardGamechanger(matchedScry) || isCardGamechanger(entry),
+    is_game_changer: isCardGamechanger(matchedScry) || isCardGamechanger(entry),
+    game_changer_category: getCardGamechangerCategory(matchedScry),
+    gameChangerCategory: getCardGamechangerCategory(matchedScry),
   };
 };
 

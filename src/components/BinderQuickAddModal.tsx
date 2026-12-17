@@ -25,6 +25,7 @@ import { getTcgplayerMarketPrice } from '../utils/priceUtils';
 import { isSameCardPrinting } from '../utils/cardUtils';
 import { SetIcon } from './SetIcon';
 import { useImageHoverPreview, ImageHoverPopup } from './ImageHoverPopup';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 export interface AddedBinderCardTarget {
   scryfallId: string;
@@ -287,6 +288,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
   onViewAddedInBinder,
   onOpenFullSearch,
 }) => {
+  useBodyScrollLock(isOpen);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ScryfallCard[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -472,7 +474,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain"
       onClick={onClose}
     >
       <div
@@ -576,7 +578,7 @@ export const BinderQuickAddModal: React.FC<BinderQuickAddModalProps> = ({
         </div>
 
         {/* All Printings Results */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[260px]">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5 min-h-[260px]">
           {isSearching ? (
             <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />

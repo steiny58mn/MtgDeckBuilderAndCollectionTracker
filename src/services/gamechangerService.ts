@@ -1,22 +1,31 @@
 /**
  * Gamechanger Service
- * Centralized service for tracking and querying MTG Gamechangers exclusively
- * from the API responses (POST /deckbuilder/cards/lookup).
+ * Centralized service for tracking and querying MTG Gamechangers and their categories
+ * exclusively from API responses (Frostpoint /deckbuilder/cards/lookup & /deckbuilder/cards/search).
  *
- * Checks the IsGameChanger/game_changer property directly from the API/DB.
+ * Zero card names are hardcoded — IsGamechanger and Category always come from API data.
  */
 
 import { getApiBaseUrl } from '../config/apiConfig';
 import { Deck, DeckCard } from '../types/mtg';
 
-const STORAGE_CACHE_KEY = 'mtg_gamechangers_cache_v2';
+const STORAGE_CACHE_KEY = 'mtg_gamechangers_cache_v3';
+const LEGACY_CACHE_KEY = 'mtg_gamechangers_cache_v2';
+
+export interface GamechangerCacheEntry {
+  isGamechanger: boolean;
+  category: string | null;
+  verifiedFromApi?: boolean;
+}
 
 export class GamechangerService {
-  // Map of normalized card name (lowercase) -> boolean (is gamechanger)
-  private static cache: Map<string, boolean> = new Map();
+  // Map of normalized card name (lowercase) -> { isGamechanger, category, verifiedFromApi }
+  private static cache: Map<string, GamechangerCacheEntry> = new Map();
+  private static sessionVerifiedNames: Set<string> = new Set();
   private static isInitialized = false;
   private static listeners: Set<() => void> = new Set();
   private static activeQueries: Map<string, Promise<boolean>> = new Map();
+  private static activeHydration: Promise<void> | null = null;
 
   /**
    * Initialize cache from localStorage
@@ -32,8 +41,42 @@ export class GamechangerService {
           const parsed = JSON.parse(raw);
           if (typeof parsed === 'object' && parsed !== null) {
             for (const [k, v] of Object.entries(parsed)) {
+              const key = k.toLowerCase().trim();
+              if (!key) continue;
               if (typeof v === 'boolean') {
-                this.cache.set(k.toLowerCase().trim(), v);
+                this.cache.set(key, {
+                  isGamechanger: v,
+                  category: null,
+                  verifiedFromApi: false,
+                });
+              } else if (v && typeof v === 'object') {
+                const entry = v as any;
+                const cat =
+                  typeof entry.category === 'string' && entry.category.trim() !== ''
+                    ? entry.category.trim().toLowerCase()
+                    : null;
+                this.cache.set(key, {
+                  isGamechanger: Boolean(entry.isGamechanger),
+                  category: cat,
+                  verifiedFromApi: Boolean(entry.verifiedFromApi),
+                });
+              }
+            }
+          }
+        } else {
+          // Seed initial boolean hints from legacy v2 cache if v3 doesn't exist yet
+          const legacyRaw = localStorage.getItem(LEGACY_CACHE_KEY);
+          if (legacyRaw) {
+            const legacyParsed = JSON.parse(legacyRaw);
+            if (typeof legacyParsed === 'object' && legacyParsed !== null) {
+              for (const [k, v] of Object.entries(legacyParsed)) {
+                if (typeof v === 'boolean') {
+                  this.cache.set(k.toLowerCase().trim(), {
+                    isGamechanger: v,
+                    category: null,
+                    verifiedFromApi: false,
+                  });
+                }
               }
             }
           }
@@ -50,11 +93,15 @@ export class GamechangerService {
   private static persistCache() {
     if (typeof window === 'undefined') return;
     try {
-      const obj: Record<string, boolean> = {};
+      const obj: Record<string, GamechangerCacheEntry> = {};
       this.cache.forEach((val, key) => {
-        // Only persist cards that are actually gamechangers to keep storage compact
-        if (val) {
-          obj[key] = true;
+        // Persist gamechangers (with category) and API-verified non-gamechangers
+        if (val.isGamechanger || val.verifiedFromApi) {
+          obj[key] = {
+            isGamechanger: val.isGamechanger,
+            category: val.category,
+            verifiedFromApi: val.verifiedFromApi,
+          };
         }
       });
       localStorage.setItem(STORAGE_CACHE_KEY, JSON.stringify(obj));
@@ -87,7 +134,7 @@ export class GamechangerService {
    * Normalize a card name for cache lookup
    */
   static normalizeName(name: string): string {
-    if (!name) return '';
+    if (!name || typeof name !== 'string') return '';
     return name
       .split(' // ')[0]
       .replace(/\s*[\(\[].*?[\)\]]/g, '')
@@ -113,8 +160,68 @@ export class GamechangerService {
       raw.game_changer === 'true' ||
       raw.is_game_changer === true ||
       raw.is_game_changer === 'true' ||
-      raw.gameChanger === true
+      raw.gameChanger === true ||
+      raw.IsGamechanger === true ||
+      raw.GameChanger === true ||
+      raw.gamechanger === true
     );
+  }
+
+  /**
+   * Extracts gamechanger category directly from API payload property
+   */
+  static extractGamechangerCategory(raw: any): string | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const val =
+      raw.game_changer_category ??
+      raw.gameChangerCategory ??
+      raw.GameChangerCategory ??
+      raw.gamechanger_category ??
+      raw.game_changer_type ??
+      raw.gameChangerType;
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim().toLowerCase();
+    }
+    return null;
+  }
+
+  private static hasExplicitFrostpointFields(raw: any): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    return (
+      Object.prototype.hasOwnProperty.call(raw, 'game_changer_category') ||
+      Object.prototype.hasOwnProperty.call(raw, 'gameChangerCategory') ||
+      Object.prototype.hasOwnProperty.call(raw, 'GameChangerCategory') ||
+      Object.prototype.hasOwnProperty.call(raw, 'is_game_changer')
+    );
+  }
+
+  /**
+   * Returns API-verified status & category if available in cache (or undefined if not verified from Frostpoint API).
+   */
+  static getVerifiedStatus(cardOrName: any): { isGamechanger: boolean; category: string | null } | undefined {
+    this.init();
+    if (!cardOrName) return undefined;
+
+    const nameStr = typeof cardOrName === 'string' ? cardOrName : cardOrName?.name;
+    const clean = this.normalizeName(nameStr || '');
+    const cached = clean ? this.cache.get(clean) : undefined;
+
+    if (cached && cached.verifiedFromApi) {
+      return {
+        isGamechanger: cached.isGamechanger,
+        category: cached.category,
+      };
+    }
+
+    if (typeof cardOrName === 'object' && this.hasExplicitFrostpointFields(cardOrName)) {
+      const isGc = this.extractIsGamechanger(cardOrName);
+      const cat = this.extractGamechangerCategory(cardOrName);
+      if (!isGc || cat !== null) {
+        return { isGamechanger: isGc, category: cat };
+      }
+    }
+
+    return undefined;
   }
 
   /**
@@ -124,13 +231,13 @@ export class GamechangerService {
     this.init();
     if (!cardOrName) return false;
 
-    // Check direct card properties if passed an object
+    const verified = this.getVerifiedStatus(cardOrName);
+    if (verified !== undefined) {
+      return verified.isGamechanger;
+    }
+
     if (typeof cardOrName === 'object') {
       if (this.extractIsGamechanger(cardOrName)) {
-        const n = this.normalizeName(cardOrName.name || '');
-        if (n && !this.cache.has(n)) {
-          this.cache.set(n, true);
-        }
         return true;
       }
     }
@@ -139,7 +246,55 @@ export class GamechangerService {
     const clean = this.normalizeName(nameStr || '');
     if (!clean) return false;
 
-    return this.cache.get(clean) === true;
+    return this.cache.get(clean)?.isGamechanger === true;
+  }
+
+  /**
+   * Returns the gamechanger category (e.g. 'disruption', 'tutor', 'fastmana', 'advantage', 'combo')
+   * from either the card object or API cache.
+   */
+  static getKnownCategory(cardOrName: any): string | null {
+    this.init();
+    if (!cardOrName) return null;
+
+    if (typeof cardOrName === 'object') {
+      const directCat = this.extractGamechangerCategory(cardOrName);
+      if (directCat) {
+        const clean = this.normalizeName(cardOrName.name || '');
+        if (clean) {
+          const prev = this.cache.get(clean);
+          if (!prev || prev.category !== directCat) {
+            this.cache.set(clean, {
+              isGamechanger: prev?.isGamechanger || this.extractIsGamechanger(cardOrName),
+              category: directCat,
+              verifiedFromApi: prev?.verifiedFromApi || this.hasExplicitFrostpointFields(cardOrName),
+            });
+          }
+        }
+        return directCat;
+      }
+    }
+
+    const nameStr = typeof cardOrName === 'string' ? cardOrName : cardOrName?.name;
+    const clean = this.normalizeName(nameStr || '');
+    if (!clean) return null;
+
+    return this.cache.get(clean)?.category ?? null;
+  }
+
+  /**
+   * Determines whether a card still needs a Frostpoint API sync in the current browser session
+   * (either not checked this session, or marked gamechanger without a category).
+   */
+  static needsFrostpointSync(cardOrName: any): boolean {
+    this.init();
+    const nameStr = typeof cardOrName === 'string' ? cardOrName : cardOrName?.name;
+    const clean = this.normalizeName(nameStr || '');
+    if (!clean) return false;
+    if (!this.sessionVerifiedNames.has(clean)) return true;
+    const entry = this.cache.get(clean);
+    if (entry?.isGamechanger && !entry.category) return true;
+    return false;
   }
 
   /**
@@ -157,7 +312,7 @@ export class GamechangerService {
     const queryPromise = (async () => {
       try {
         const results = await this.queryGamechangersFromApi([cardName]);
-        return results.get(clean) ?? this.cache.get(clean) ?? false;
+        return results.get(clean) ?? this.cache.get(clean)?.isGamechanger ?? false;
       } finally {
         this.activeQueries.delete(clean);
       }
@@ -168,23 +323,48 @@ export class GamechangerService {
   }
 
   /**
-   * Register card gamechanger data directly from any lookup response (e.g. Scryfall/Frostpoint batch lookup)
+   * Register card gamechanger data directly from any lookup/search response
    */
-  static registerCardsFromLookup(
-    cardList: Array<any>
-  ) {
+  static registerCardsFromLookup(cardList: Array<any>) {
     this.init();
     if (!cardList || !Array.isArray(cardList) || cardList.length === 0) return;
 
     let anyChanged = false;
     for (const raw of cardList) {
       if (!raw || !raw.name) continue;
-      const clean = this.normalizeName(raw.name);
-      const isGc = this.extractIsGamechanger(raw);
+      // If Frostpoint /lookup returned id: null (unresolved stub), skip overwriting verified cache
+      if (raw.id === null && raw.scryfall_id === undefined && raw.is_game_changer === false) {
+        continue;
+      }
 
+      const clean = this.normalizeName(raw.name);
+      if (!clean) continue;
+
+      const isFromFrostpoint = this.hasExplicitFrostpointFields(raw);
+      const isGc = this.extractIsGamechanger(raw);
+      const rawCat = this.extractGamechangerCategory(raw);
       const previous = this.cache.get(clean);
-      if (previous !== isGc) {
-        this.cache.set(clean, isGc);
+
+      if (isFromFrostpoint) {
+        this.sessionVerifiedNames.add(clean);
+      }
+
+      // Preserve existing Frostpoint category if incoming payload (e.g. Scryfall fallback) lacks category fields
+      const nextIsGc = isFromFrostpoint ? isGc : (isGc || Boolean(previous?.isGamechanger));
+      const nextCat = isFromFrostpoint ? rawCat : (rawCat ?? previous?.category ?? null);
+      const nextVerified = Boolean(isFromFrostpoint || previous?.verifiedFromApi);
+
+      if (
+        !previous ||
+        previous.isGamechanger !== nextIsGc ||
+        previous.category !== nextCat ||
+        previous.verifiedFromApi !== nextVerified
+      ) {
+        this.cache.set(clean, {
+          isGamechanger: nextIsGc,
+          category: nextCat,
+          verifiedFromApi: nextVerified,
+        });
         anyChanged = true;
       }
     }
@@ -196,64 +376,151 @@ export class GamechangerService {
   }
 
   /**
-   * Query gamechanger status for an array of card names directly from API.
-   * Uses POST /deckbuilder/cards/lookup.
+   * Query gamechanger status and categories for cards directly from Frostpoint API.
+   * Uses POST /deckbuilder/cards/lookup (preferring Scryfall IDs for 100% hit rate),
+   * and falls back to GET /deckbuilder/cards/search for any cards without IDs or unresolved by /lookup.
    */
   static async queryGamechangersFromApi(
-    cardNames: string[]
+    cardsOrNames: Array<string | { name?: string; scryfallId?: string; id?: string }>
   ): Promise<Map<string, boolean>> {
     this.init();
     const results = new Map<string, boolean>();
-    if (!cardNames || cardNames.length === 0) return results;
+    if (!cardsOrNames || cardsOrNames.length === 0) return results;
 
-    // Deduplicate and clean names
-    const uniqueRawNames = new Map<string, string>(); // cleanLower -> raw
-    for (const raw of cardNames) {
-      const clean = this.normalizeName(raw);
-      if (clean && !uniqueRawNames.has(clean)) {
-        uniqueRawNames.set(clean, raw.split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim());
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const uniqueItems = new Map<string, { clean: string; rawName: string; id?: string }>();
+
+    for (const item of cardsOrNames) {
+      const rawName = typeof item === 'string' ? item : (item?.name || '');
+      const clean = this.normalizeName(rawName);
+      if (!clean) continue;
+
+      const frontName = rawName.split(' // ')[0].replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
+      const rawId = typeof item === 'object' ? (item?.scryfallId || item?.id) : undefined;
+      const validId = rawId && uuidRegex.test(rawId) ? rawId : undefined;
+
+      const existing = uniqueItems.get(clean);
+      if (!existing) {
+        uniqueItems.set(clean, { clean, rawName: frontName || rawName, id: validId });
+      } else if (!existing.id && validId) {
+        existing.id = validId;
       }
     }
 
-    if (uniqueRawNames.size === 0) return results;
+    if (uniqueItems.size === 0) return results;
 
-    const namesToQuery = Array.from(uniqueRawNames.values());
-    const frostpointBase = getApiBaseUrl();
-    const chunkSize = 200;
+    const frostpointBase = getApiBaseUrl().replace(/\/+$/, '');
+    const itemsWithId = Array.from(uniqueItems.values()).filter((it) => Boolean(it.id));
+    const unresolvedByName: Array<{ clean: string; rawName: string }> = Array.from(uniqueItems.values())
+      .filter((it) => !it.id)
+      .map(({ clean, rawName }) => ({ clean, rawName }));
+
     let anyChanged = false;
 
-    for (let i = 0; i < namesToQuery.length; i += chunkSize) {
-      const chunk = namesToQuery.slice(i, i + chunkSize);
+    const ingestCard = (raw: any, requestedClean?: string) => {
+      if (!raw || !raw.name) return false;
+      if (raw.id === null && !raw.scryfall_id) return false;
+
+      const clean = this.normalizeName(raw.name) || requestedClean || '';
+      if (!clean) return false;
+
+      const isGc = this.extractIsGamechanger(raw);
+      const cat = this.extractGamechangerCategory(raw);
+      const previous = this.cache.get(clean);
+
+      this.sessionVerifiedNames.add(clean);
+      results.set(clean, isGc);
+
+      if (
+        !previous ||
+        previous.isGamechanger !== isGc ||
+        previous.category !== cat ||
+        !previous.verifiedFromApi
+      ) {
+        this.cache.set(clean, {
+          isGamechanger: isGc,
+          category: cat,
+          verifiedFromApi: true,
+        });
+        anyChanged = true;
+      }
+      return true;
+    };
+
+    // 1. Batch lookup by Scryfall UUID via POST /deckbuilder/cards/lookup
+    const chunkSize = 75;
+    for (let i = 0; i < itemsWithId.length; i += chunkSize) {
+      const chunk = itemsWithId.slice(i, i + chunkSize);
       try {
         const res = await fetch(`${frostpointBase}/deckbuilder/cards/lookup`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
-            'User-Agent': 'DeckBuilder/1.0',
           },
-          body: JSON.stringify(chunk),
+          body: JSON.stringify(chunk.map((it) => ({ id: it.id }))),
         });
 
+        const resolvedInChunk = new Set<string>();
         if (res.ok) {
           const json = await res.json();
           const cardList = json.data && Array.isArray(json.data) ? json.data : [];
-
           for (const raw of cardList) {
-            if (!raw || !raw.name) continue;
-            const clean = this.normalizeName(raw.name);
-            const isGc = this.extractIsGamechanger(raw);
-
-            results.set(clean, isGc);
-            const previous = this.cache.get(clean);
-            if (previous !== isGc) {
-              this.cache.set(clean, isGc);
-              anyChanged = true;
+            const clean = this.normalizeName(raw?.name || '');
+            if (ingestCard(raw, clean)) {
+              resolvedInChunk.add(clean);
             }
+          }
+        }
+
+        // Queue any chunk items that /lookup failed to resolve for exact-name search fallback
+        for (const it of chunk) {
+          if (!resolvedInChunk.has(it.clean)) {
+            unresolvedByName.push({ clean: it.clean, rawName: it.rawName });
           }
         }
       } catch (err) {
         console.warn('[GamechangerService] Error querying API lookup:', err);
+        for (const it of chunk) {
+          unresolvedByName.push({ clean: it.clean, rawName: it.rawName });
+        }
+      }
+    }
+
+    // 2. Fallback via GET /deckbuilder/cards/search?name=... for any items without valid UUID or missed by /lookup
+    if (unresolvedByName.length > 0) {
+      const seenFallback = new Set<string>();
+      const fallbackQueue = unresolvedByName.filter((it) => {
+        if (seenFallback.has(it.clean) || results.has(it.clean)) return false;
+        seenFallback.add(it.clean);
+        return true;
+      });
+
+      const concurrency = 6;
+      for (let i = 0; i < fallbackQueue.length; i += concurrency) {
+        const batch = fallbackQueue.slice(i, i + concurrency);
+        await Promise.all(
+          batch.map(async (item) => {
+            try {
+              const res = await fetch(
+                `${frostpointBase}/deckbuilder/cards/search?name=${encodeURIComponent(item.rawName)}&limit=5`,
+                { headers: { 'Accept': 'application/json' } }
+              );
+              if (res.ok) {
+                const json = await res.json();
+                const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+                const exact = rows.find(
+                  (r) => this.normalizeName(r?.name || '') === item.clean
+                ) || rows[0];
+                if (exact) {
+                  ingestCard(exact, item.clean);
+                }
+              }
+            } catch {
+              // Non-fatal fallback error
+            }
+          })
+        );
       }
     }
 
@@ -266,8 +533,36 @@ export class GamechangerService {
   }
 
   /**
+   * Hydrates Gamechanger flags and categories for all cards in a list that need Frostpoint API verification.
+   */
+  static async hydrateCardsFromApi(
+    cards: Array<{ name?: string; scryfallId?: string; id?: string }>
+  ): Promise<void> {
+    this.init();
+    if (!cards || cards.length === 0) return;
+    const pending = cards.filter((c) => c?.name && this.needsFrostpointSync(c));
+    if (pending.length === 0) return;
+
+    if (this.activeHydration) {
+      await this.activeHydration;
+      const stillPending = cards.filter((c) => c?.name && this.needsFrostpointSync(c));
+      if (stillPending.length === 0) return;
+    }
+
+    const run = (async () => {
+      try {
+        await this.queryGamechangersFromApi(pending);
+      } finally {
+        this.activeHydration = null;
+      }
+    })();
+    this.activeHydration = run;
+    await run;
+  }
+
+  /**
    * Synchronizes an entire Deck with pre-hydrated card metadata in-memory.
-   * Returns the updated Deck with accurate game_changer and isGamechanger flags without network calls.
+   * Returns the updated Deck with accurate game_changer, isGamechanger, and game_changer_category flags.
    */
   static async syncDeckGamechangers(
     deck: Deck
@@ -278,17 +573,26 @@ export class GamechangerService {
     }
 
     let hasChanges = false;
-    const updatedCards = deck.cards.map((c) => {
+    const updatedCards = deck.cards.map((c: DeckCard) => {
       const clean = this.normalizeName(c.name);
-      const cacheVal = this.cache.get(clean);
+      const cacheEntry = this.cache.get(clean);
       const cardVal = this.extractIsGamechanger(c);
-      const isGc = cardVal || cacheVal || false;
+      const cardCat = this.extractGamechangerCategory(c);
+
+      const isGc = cacheEntry?.verifiedFromApi
+        ? cacheEntry.isGamechanger
+        : (cardVal || cacheEntry?.isGamechanger || false);
+      const nextCat = cacheEntry?.verifiedFromApi
+        ? cacheEntry.category
+        : (cacheEntry?.category ?? cardCat ?? null);
 
       if (
         c.game_changer !== isGc ||
         c.isGamechanger !== isGc ||
         (c as any).isGameChanger !== isGc ||
-        (c as any).IsGameChanger !== isGc
+        (c as any).IsGameChanger !== isGc ||
+        (c.game_changer_category ?? null) !== nextCat ||
+        (c.gameChangerCategory ?? null) !== nextCat
       ) {
         hasChanges = true;
         return {
@@ -296,9 +600,10 @@ export class GamechangerService {
           game_changer: isGc,
           is_game_changer: isGc,
           isGamechanger: isGc,
-          is_gamechanger: isGc,
           isGameChanger: isGc,
           IsGameChanger: isGc,
+          game_changer_category: nextCat,
+          gameChangerCategory: nextCat,
         };
       }
       return c;

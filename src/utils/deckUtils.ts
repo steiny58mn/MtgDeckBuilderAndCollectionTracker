@@ -88,6 +88,33 @@ export function setCardCacheLookup(fn: (nameOrId: string) => any) {
   cardCacheLookup = fn;
 }
 
+var fullTypeCacheLookup: ((name?: string, scryfallId?: string) => string | undefined) | null = null;
+export function setFullTypeCacheLookup(fn: (name?: string, scryfallId?: string) => string | undefined) {
+  fullTypeCacheLookup = fn;
+}
+
+const BARE_STRIPPED_CARD_TYPES = new Set([
+  'creature',
+  'planeswalker',
+  'battle',
+  'artifact',
+  'enchantment',
+  'land',
+  'instant',
+  'sorcery',
+  'kindred',
+]);
+
+export function isBareStrippedCardType(t?: string, cardName?: string): boolean {
+  if (!t || typeof t !== 'string') return false;
+  const lower = t.trim().toLowerCase();
+  if (!lower) return false;
+  if (lower === 'creature' && (cardName || '').toLowerCase().trim() === 'nameless race') {
+    return false;
+  }
+  return BARE_STRIPPED_CARD_TYPES.has(lower);
+}
+
 export function isInvalidCardType(t?: string): boolean {
   if (!t || typeof t !== 'string') return true;
   const lower = t.trim().toLowerCase();
@@ -901,10 +928,14 @@ export function getCardFrontTypeLine(card?: {
   }
 
   // 3. Front face of card_faces (ignore invalid types)
+  let fallbackFrontType = '';
   if (Array.isArray(card.card_faces) && card.card_faces.length > 0) {
     const faceType = (card.card_faces[0]?.type_line || (card.card_faces[0] as any)?.type || '').toLowerCase().trim();
     if (!isInvalidCardType(faceType)) {
-      return faceType;
+      if (!isBareStrippedCardType(faceType, cardName)) {
+        return faceType;
+      }
+      fallbackFrontType = faceType;
     }
   }
 
@@ -918,35 +949,61 @@ export function getCardFrontTypeLine(card?: {
   } else if (raw.includes('//')) {
     raw = raw.split('//')[0].trim();
   }
-  if (raw && !isInvalidCardType(raw)) {
+  if (raw && !isInvalidCardType(raw) && !isBareStrippedCardType(raw, cardName)) {
+    // Check if fullTypeCacheLookup knows a Legendary / supertype upgrade (e.g. "Creature — Foo" missing "Legendary")
+    if (fullTypeCacheLookup && cardName && !raw.includes('legendary')) {
+      const fullCached = fullTypeCacheLookup(cardName, (card as any).scryfallId || (card as any).id);
+      if (fullCached && !isInvalidCardType(fullCached)) {
+        const fullFront = fullCached.toLowerCase().split(/\s*\/\/\s*/)[0].trim();
+        if (fullFront.includes('legendary') || fullFront.includes('—')) {
+          return fullFront;
+        }
+      }
+    }
     return raw;
   }
 
-  // 5. Basic land check
-  if (cardName && isBasicLandName(cardName)) {
-    return 'basic land';
+  // 5. Check authoritative full type cache (Scryfall-verified types) & localCardCache before falling back to bare types
+  const cardId = (card as any).scryfallId || (card as any).id;
+  if (fullTypeCacheLookup && (cardName || cardId)) {
+    const fullCached = fullTypeCacheLookup(cardName, cardId);
+    if (fullCached && !isInvalidCardType(fullCached)) {
+      const fullFront = fullCached.toLowerCase().split(/\s*\/\/\s*/)[0].trim();
+      if (fullFront) return fullFront;
+    }
   }
 
-  // 6. Check cache lookup fallback if available
   if (cardCacheLookup && cardName) {
     const canonical = getCanonicalCardName(cardName);
     const cleanFront = cardName.split(/\s*\/\/\s*/)[0].trim();
-    const cached = cardCacheLookup(cardName) || (cleanFront ? cardCacheLookup(cleanFront) : null) || (canonical ? cardCacheLookup(canonical) : null);
+    const cached =
+      (cardId ? cardCacheLookup(String(cardId)) : null) ||
+      cardCacheLookup(cardName) ||
+      (cleanFront ? cardCacheLookup(cleanFront) : null) ||
+      (canonical ? cardCacheLookup(canonical) : null);
     if (cached && cached !== card) {
       if (Array.isArray(cached.card_faces) && cached.card_faces.length > 0) {
         const cFaceType = (cached.card_faces[0]?.type_line || (cached.card_faces[0] as any)?.type || '').toLowerCase().trim();
-        if (!isInvalidCardType(cFaceType)) {
+        if (!isInvalidCardType(cFaceType) && !isBareStrippedCardType(cFaceType, cardName)) {
           return cFaceType;
         }
       }
       const cType = (cached.type_line || cached.typeLine || cached.type || '').toLowerCase().trim();
       if (!isInvalidCardType(cType)) {
-        return cType.split(/\s*\/\/\s*/)[0].trim();
+        const cFront = cType.split(/\s*\/\/\s*/)[0].trim();
+        if (!isBareStrippedCardType(cFront, cardName)) {
+          return cFront;
+        }
       }
     }
   }
 
-  return '';
+  // 6. Basic land check
+  if (cardName && isBasicLandName(cardName)) {
+    return 'basic land';
+  }
+
+  return fallbackFrontType || raw || '';
 }
 
 /**
@@ -2950,11 +3007,28 @@ export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResu
 // ==========================================
 // Deck Gamechangers Analysis (From API Data)
 // ==========================================
-export type GamechangerCategory = 'gamechanger';
+export type GamechangerCategory =
+  | 'disruption'
+  | 'tutor'
+  | 'fastmana'
+  | 'advantage'
+  | 'combo'
+  | 'gamechanger'
+  | (string & {});
+
+export interface GamechangerCategoryMeta {
+  key: string;
+  label: string;
+  badgeBg: string;
+  badgeBorder: string;
+  badgeText: string;
+  impactReason: string;
+}
 
 export interface GamechangerCardInfo {
   card: DeckCard;
   category: GamechangerCategory;
+  rawCategory: string | null;
   categoryLabel: string;
   badgeBg: string;
   badgeBorder: string;
@@ -2972,48 +3046,120 @@ export interface GamechangerDefinition {
   tier: 'S';
 }
 
+export function getGamechangerCategoryMeta(rawCategory?: string | null): GamechangerCategoryMeta | null {
+  if (!rawCategory || typeof rawCategory !== 'string') return null;
+  const trimmed = rawCategory.trim().toLowerCase();
+  if (!trimmed || trimmed === 'gamechanger') return null;
+
+  const compact = trimmed.replace(/[\s_-]+/g, '');
+  if (compact === 'disruption') {
+    return {
+      key: 'disruption',
+      label: 'Disruption',
+      badgeBg: 'bg-sky-950/90',
+      badgeBorder: 'border-sky-500/50',
+      badgeText: 'text-sky-300',
+      impactReason: 'High-impact interaction, protection, or board disruption',
+    };
+  }
+  if (compact === 'tutor') {
+    return {
+      key: 'tutor',
+      label: 'Tutor',
+      badgeBg: 'bg-violet-950/90',
+      badgeBorder: 'border-violet-500/50',
+      badgeText: 'text-violet-300',
+      impactReason: 'Efficient library search and consistency engine',
+    };
+  }
+  if (compact === 'fastmana') {
+    return {
+      key: 'fastmana',
+      label: 'Fast Mana',
+      badgeBg: 'bg-orange-950/90',
+      badgeBorder: 'border-orange-500/50',
+      badgeText: 'text-orange-300',
+      impactReason: 'Explosive mana acceleration ahead of curve',
+    };
+  }
+  if (compact === 'advantage') {
+    return {
+      key: 'advantage',
+      label: 'Advantage',
+      badgeBg: 'bg-emerald-950/90',
+      badgeBorder: 'border-emerald-500/50',
+      badgeText: 'text-emerald-300',
+      impactReason: 'High-ceiling card draw or resource advantage engine',
+    };
+  }
+  if (compact === 'combo') {
+    return {
+      key: 'combo',
+      label: 'Combo',
+      badgeBg: 'bg-fuchsia-950/90',
+      badgeBorder: 'border-fuchsia-500/50',
+      badgeText: 'text-fuchsia-300',
+      impactReason: 'Game-ending combo piece or win-condition enabler',
+    };
+  }
+
+  // Forward-compatible formatting for any new category returned by the API
+  const formattedLabel = trimmed
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  return {
+    key: trimmed,
+    label: formattedLabel,
+    badgeBg: 'bg-indigo-950/90',
+    badgeBorder: 'border-indigo-500/50',
+    badgeText: 'text-indigo-300',
+    impactReason: `Designated ${formattedLabel} Gamechanger`,
+  };
+}
+
 /**
- * Standard presentation for a Gamechanger card.
- * Gamechangers are unified without dynamic synthetic categories.
+ * Returns the API-provided gamechanger category for a card (from card fields or GamechangerService API cache).
+ */
+export function getCardGamechangerCategory(card: any): string | null {
+  if (!card) return null;
+  const direct = GamechangerService.extractGamechangerCategory(card);
+  if (direct) return direct;
+  return GamechangerService.getKnownCategory(card);
+}
+
+/**
+ * Standard presentation for a Gamechanger card using its API category if available.
  */
 export function getScryfallGamechangerDetails(card?: DeckCard): GamechangerDefinition {
+  const rawCategory = getCardGamechangerCategory(card);
+  const meta = getGamechangerCategoryMeta(rawCategory);
   return {
-    category: 'gamechanger',
-    categoryLabel: 'Gamechanger',
-    impactReason: 'High-impact format staple designated Gamechanger',
+    category: (meta?.key || 'gamechanger') as GamechangerCategory,
+    categoryLabel: meta?.label || 'Gamechanger',
+    impactReason: meta?.impactReason || 'High-impact format staple designated Gamechanger',
     icon: '⚡',
     tier: 'S',
   };
 }
 
 /**
- * Evaluates whether a card is a Gamechanger strictly from the API property.
+ * Evaluates whether a card is a Gamechanger strictly from API data / GamechangerService cache.
  */
 export function isCardGamechanger(card: any): boolean {
   if (!card) return false;
+  const verified = GamechangerService.getVerifiedStatus(card);
+  if (verified !== undefined) {
+    return verified.isGamechanger;
+  }
   return Boolean(
-    card.isGameChanger === true ||
-    card.isGameChanger === 'true' ||
-    card.IsGameChanger === true ||
-    card.IsGameChanger === 'true' ||
-    card.isGamechanger === true ||
-    card.isGamechanger === 'true' ||
-    card.is_gamechanger === true ||
-    card.is_gamechanger === 'true' ||
-    card.game_changer === true ||
-    card.game_changer === 'true' ||
-    card.is_game_changer === true ||
-    card.is_game_changer === 'true' ||
-    card.gameChanger === true ||
-    card.IsGamechanger === true ||
-    card.GameChanger === true ||
-    card.gamechanger === true
+    GamechangerService.extractIsGamechanger(card) ||
+    GamechangerService.isKnownGamechanger(card)
   );
 }
 
 /**
  * Detects gamechangers in a deck evaluated strictly from API data.
- * All gamechangers are unified in presentation without dynamic categories.
  */
 export function detectGamechangers(deck: Deck): GamechangerCardInfo[] {
   if (!deck || !Array.isArray(deck.cards)) return [];
@@ -3032,15 +3178,18 @@ export function detectGamechangers(deck: Deck): GamechangerCardInfo[] {
 
     if (isCardGamechanger(card)) {
       seenCardNames.add(lowerName);
+      const rawCategory = getCardGamechangerCategory(card);
+      const meta = getGamechangerCategoryMeta(rawCategory);
       results.push({
         card,
-        category: 'gamechanger',
-        categoryLabel: 'Gamechanger',
-        badgeBg: 'bg-amber-950/80',
-        badgeBorder: 'border-amber-500/50',
-        badgeText: 'text-amber-300',
+        category: (meta?.key || 'gamechanger') as GamechangerCategory,
+        rawCategory,
+        categoryLabel: meta?.label || 'Gamechanger',
+        badgeBg: meta?.badgeBg || 'bg-amber-950/80',
+        badgeBorder: meta?.badgeBorder || 'border-amber-500/50',
+        badgeText: meta?.badgeText || 'text-amber-300',
         icon: '⚡',
-        impactReason: 'High-impact format staple designated Gamechanger',
+        impactReason: meta?.impactReason || 'High-impact format staple designated Gamechanger',
         tier: 'S',
       });
     }

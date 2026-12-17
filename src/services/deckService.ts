@@ -5,7 +5,7 @@
  */
 
 import { Deck, CollectionCard, DeckCard, Binder, DeckHistoryItem, DeckComparisonSummaryResult, MTGFormat } from '../types/mtg';
-import { fetchBatchCardPrices, fetchBatchCardsCollection, getKnownMedianPrice, getCardById, getCardFromLocalCache, cardByIdCache } from './api';
+import { fetchBatchCardPrices, fetchBatchCardsCollection, getKnownMedianPrice, getCardById, getCardFromLocalCache, getCachedFullTypeLine, cardByIdCache } from './api';
 import { AuthService } from './authService';
 import { GamechangerService } from './gamechangerService';
 import {
@@ -16,10 +16,12 @@ import {
   getDeckColorName,
   MTG_COLOR_NAMES,
   isCardGamechanger,
+  getCardGamechangerCategory,
   getCardEffectiveColors,
   isBasicLandName,
   isCardLand,
   sortWUBRG,
+  isBareStrippedCardType,
 } from '../utils/deckUtils';
 import { getTcgplayerMarketPrice } from '../utils/priceUtils';
 import { KNOWN_CONSPIRACY_NAMES, isConspiracyCardName, KNOWN_CARD_TYPES, getKnownCardType, getCanonicalCardName, normalizeCardQuotes, stripCardQuotes } from '../utils/cardNameUtils';
@@ -154,11 +156,21 @@ export function normalizeCard(card: any): DeckCard {
   const isConspiracy = isConspiracyCardName(card.name);
   const knownType = getKnownCardType(card.name);
 
-  const isRawGenericCreature = rawType.trim().toLowerCase() === 'creature' && (card.name || '').toLowerCase().trim() !== 'nameless race';
-  const rawTypeMissingLegendary = Boolean(knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'));
-  let typeLine = (!isInvalidCardType(rawType) && !isRawGenericCreature && !rawTypeMissingLegendary)
+  const cachedFullType = getCachedFullTypeLine(card.name, validUuid);
+  const isRawBare = isBareStrippedCardType(rawType, card.name);
+  const rawTypeMissingLegendary = Boolean(
+    (knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
+    (cachedFullType && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
+  );
+  let typeLine = (!isInvalidCardType(rawType) && !isRawBare && !rawTypeMissingLegendary)
     ? rawType
-    : (!isInvalidCardType(cached?.type_line) ? cached.type_line : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line) ? cached.card_faces[0].type_line : (knownType || rawType || (isBasic ? 'Basic Land' : ''))));
+    : (cachedFullType && !isInvalidCardType(cachedFullType)
+      ? cachedFullType
+      : (!isInvalidCardType(cached?.type_line)
+        ? cached.type_line
+        : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line)
+          ? cached.card_faces[0].type_line
+          : (knownType || rawType || (isBasic ? 'Basic Land' : '')))));
   if (isConspiracy) {
     typeLine = 'Conspiracy';
   }
@@ -173,6 +185,10 @@ export function normalizeCard(card: any): DeckCard {
   const quantity = typeof card.quantity === 'number' ? card.quantity : (typeof card.Quantity === 'number' ? card.Quantity : 1);
   const category = (card.category || card.Category || 'main').toLowerCase();
   const imageUrl = card.imageUrl || card.ImageUrl || cached?.image_uris?.normal || cached?.card_faces?.[0]?.image_uris?.normal;
+
+  const verifiedGc = GamechangerService.getVerifiedStatus(card) ?? GamechangerService.getVerifiedStatus(cached);
+  const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(card) || isCardGamechanger(cached));
+  const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(card) ?? getCardGamechangerCategory(cached) ?? null;
 
   return {
     ...card,
@@ -207,11 +223,13 @@ export function normalizeCard(card: any): DeckCard {
     priceUsd: card.priceUsd ?? card.PriceUsd,
     priceUsdFoil: card.priceUsdFoil ?? card.PriceUsdFoil,
     legalities: card.legalities || card.Legalities || card.legalities_json || cached?.legalities || {},
-    isGamechanger: isCardGamechanger(card) || isCardGamechanger(cached),
-    game_changer: isCardGamechanger(card) || isCardGamechanger(cached),
-    is_game_changer: isCardGamechanger(card) || isCardGamechanger(cached),
-    isGameChanger: isCardGamechanger(card) || isCardGamechanger(cached),
-    IsGameChanger: isCardGamechanger(card) || isCardGamechanger(cached),
+    isGamechanger: isGc,
+    game_changer: isGc,
+    is_game_changer: isGc,
+    isGameChanger: isGc,
+    IsGameChanger: isGc,
+    game_changer_category: gcCategory,
+    gameChangerCategory: gcCategory,
   };
 }
 
@@ -350,15 +368,21 @@ export function normalizeBinderCard(card: any): CollectionCard {
   const scryfallId = card.scryfallId || card.ScryfallId || (cachedById ? cachedById.id : '') || '';
 
   const rawType = card.type_line || card.typeLine || card.TypeLine || '';
-  const isRawGenericCreature = rawType.trim().toLowerCase() === 'creature' && (card.name || '').toLowerCase().trim() !== 'nameless race';
-  const rawTypeMissingLegendary = Boolean(knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'));
-  let typeLine = (!isInvalidCardType(rawType) && !isRawGenericCreature && !rawTypeMissingLegendary)
+  const cachedFullType = getCachedFullTypeLine(card.name, validUuid);
+  const isRawBare = isBareStrippedCardType(rawType, card.name);
+  const rawTypeMissingLegendary = Boolean(
+    (knownType && knownType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary')) ||
+    (cachedFullType && cachedFullType.toLowerCase().includes('legendary') && !rawType.toLowerCase().includes('legendary'))
+  );
+  let typeLine = (!isInvalidCardType(rawType) && !isRawBare && !rawTypeMissingLegendary)
     ? rawType
-    : (!isInvalidCardType(cached?.type_line)
-      ? cached?.type_line
-      : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line)
-        ? cached?.card_faces?.[0]?.type_line
-        : (knownType || rawType || (isBasic ? 'Basic Land' : ''))));
+    : (cachedFullType && !isInvalidCardType(cachedFullType)
+      ? cachedFullType
+      : (!isInvalidCardType(cached?.type_line)
+        ? cached?.type_line
+        : (!isInvalidCardType(cached?.card_faces?.[0]?.type_line)
+          ? cached?.card_faces?.[0]?.type_line
+          : (knownType || rawType || (isBasic ? 'Basic Land' : '')))));
   if (isConspiracy) {
     typeLine = 'Conspiracy';
   }
@@ -375,6 +399,10 @@ export function normalizeBinderCard(card: any): CollectionCard {
   } else if (!imageUrl && cachedById) {
     imageUrl = cachedById.image_uris?.normal || cachedById.card_faces?.[0]?.image_uris?.normal || '';
   }
+
+  const verifiedGc = GamechangerService.getVerifiedStatus(card) ?? GamechangerService.getVerifiedStatus(cached);
+  const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(card) || isCardGamechanger(cached));
+  const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(card) ?? getCardGamechangerCategory(cached) ?? null;
 
   return {
     ...card,
@@ -409,9 +437,11 @@ export function normalizeBinderCard(card: any): CollectionCard {
     currentPriceUsd: card.currentPriceUsd ?? card.CurrentPriceUsd ?? card.priceUsd,
     addedAt: parseTimestamp(card.addedAt ?? card.AddedAt),
     notes: card.notes ?? card.Notes,
-    isGamechanger: isCardGamechanger(card) || isCardGamechanger(cached),
-    game_changer: isCardGamechanger(card) || isCardGamechanger(cached),
-    is_game_changer: isCardGamechanger(card) || isCardGamechanger(cached),
+    isGamechanger: isGc,
+    game_changer: isGc,
+    is_game_changer: isGc,
+    game_changer_category: gcCategory,
+    gameChangerCategory: gcCategory,
   };
 }
 
@@ -493,7 +523,9 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         const colorIdentity = (Array.isArray(matched.color_identity) && matched.color_identity.length > 0)
           ? matched.color_identity
           : (c.color_identity || []);
-        const isGc = isCardGamechanger(matched);
+        const verifiedGc = GamechangerService.getVerifiedStatus(matched) ?? GamechangerService.getVerifiedStatus(c);
+        const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(matched) || isCardGamechanger(c));
+        const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(matched) ?? getCardGamechangerCategory(c) ?? null;
 
         const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
         const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
@@ -501,10 +533,11 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
         const colorMismatch = existingColsNorm !== matchedColsNorm;
         const manaMismatch = (!c.mana_cost || !c.manaCost) && Boolean(manaCost);
         const gcMismatch = isCardGamechanger(c) !== isGc;
+        const gcCatMismatch = (c.game_changer_category ?? null) !== gcCategory;
         const oracleMismatch = !c.oracle_text && Boolean(matched.oracle_text || matched.card_faces?.[0]?.oracle_text);
         const imgMismatch = !c.imageUrl && Boolean(img);
 
-        if (typeMismatch || colorMismatch || manaMismatch || gcMismatch || oracleMismatch || imgMismatch) {
+        if (typeMismatch || colorMismatch || manaMismatch || gcMismatch || gcCatMismatch || oracleMismatch || imgMismatch) {
           changed = true;
           return {
             ...c,
@@ -528,6 +561,8 @@ export async function enrichDeckCards(deck: Deck): Promise<Deck> {
             isGamechanger: isGc,
             game_changer: isGc,
             is_game_changer: isGc,
+            game_changer_category: gcCategory,
+            gameChangerCategory: gcCategory,
           };
         }
       } else if (c.name && isBasicLandName(c.name)) {
@@ -583,8 +618,8 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
   const allCards = bindersToEnrich.flatMap((b) => b.cards || []);
   const cardsNeedingEnrichment = allCards.filter((c) => {
     const rawType = c.type_line || c.typeLine || '';
-    const isGenericCreature = rawType.trim().toLowerCase() === 'creature' && (c.name || '').toLowerCase().trim() !== 'nameless race';
-    const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType) && !isGenericCreature;
+    const isBareType = isBareStrippedCardType(rawType, c.name);
+    const hasType = Boolean(rawType.trim()) && !isInvalidType(rawType) && !isBareType;
     const hasColorOrMana = Boolean((c.mana_cost || c.manaCost || '').trim()) || (Array.isArray(c.colors) && c.colors.length > 0);
     const isLand = isCardLand(c);
     const hasSet = Boolean((c.set || '').trim());
@@ -657,10 +692,12 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
           const colorIdentity = (Array.isArray(matched.color_identity) && matched.color_identity.length > 0)
             ? matched.color_identity
             : (c.color_identity || []);
-          const isGc = isCardGamechanger(matched);
+          const verifiedGc = GamechangerService.getVerifiedStatus(matched) ?? GamechangerService.getVerifiedStatus(c);
+          const isGc = verifiedGc !== undefined ? verifiedGc.isGamechanger : (isCardGamechanger(matched) || isCardGamechanger(c));
+          const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(matched) ?? getCardGamechangerCategory(c) ?? null;
 
-          const isGenericCreature = (c.type_line || '').trim().toLowerCase() === 'creature' && (c.name || '').toLowerCase().trim() !== 'nameless race';
-          const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || isGenericCreature || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
+          const isBareType = isBareStrippedCardType(c.type_line, c.name);
+          const typeMismatch = (isInvalidType(c.type_line) || isInvalidType(c.typeLine) || (isBareType && typeLine !== c.type_line) || (isConspiracy && c.type_line?.toLowerCase() !== 'conspiracy')) && !isInvalidType(typeLine);
           const existingColsNorm = sortWUBRG(Array.isArray(c.colors) ? c.colors : []).join(',');
           const matchedColsNorm = sortWUBRG(colors).join(',');
           const colorMismatch = existingColsNorm !== matchedColsNorm;
@@ -696,6 +733,8 @@ export async function enrichBinderCards(binderIdOrAll?: string): Promise<{ enric
               isGamechanger: isGc,
               game_changer: isGc,
               is_game_changer: isGc,
+              game_changer_category: gcCategory,
+              gameChangerCategory: gcCategory,
             };
           }
         } else if (c.name && isBasicLandName(c.name)) {
@@ -842,7 +881,11 @@ export async function saveRemoteDeck(deck: Deck): Promise<boolean> {
       const setName = c.set_name || (c as any).setName || (c as any).SetName || '';
       const collectorNumber = c.collector_number || (c as any).collectorNumber || (c as any).CollectorNumber || '';
       const colorIdentity = c.color_identity || (c as any).colorIdentity || (c as any).ColorIdentity || [];
-      const isGc = Boolean(c.game_changer || c.isGamechanger || c.is_gamechanger) || isCardGamechanger(c);
+      const verifiedGc = GamechangerService.getVerifiedStatus(c);
+      const isGc = verifiedGc !== undefined
+        ? verifiedGc.isGamechanger
+        : (Boolean(c.game_changer || c.isGamechanger || c.is_gamechanger) || isCardGamechanger(c));
+      const gcCategory = verifiedGc?.category ?? getCardGamechangerCategory(c) ?? null;
       return {
         ...c,
         type_line: typeLine,
@@ -861,6 +904,8 @@ export async function saveRemoteDeck(deck: Deck): Promise<boolean> {
         game_changer: isGc,
         is_game_changer: isGc,
         isGamechanger: isGc,
+        game_changer_category: gcCategory,
+        gameChangerCategory: gcCategory,
       };
     }),
   };
