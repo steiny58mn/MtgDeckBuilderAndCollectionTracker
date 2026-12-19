@@ -3354,10 +3354,21 @@ export interface DeckPowerAndSaltResult {
   saltScore: number;
   saltRating: 'Low' | 'Moderate' | 'High' | 'Very High' | 'Salty';
   powerBracket: {
-    bracket: number; // 1 to 4
+    bracket: number; // 1 to 5 (Official Commander Brackets)
     name: string;
     description: string;
     badgeColor: string;
+    reasons: string[];
+    metrics: {
+      gamechangerCount: number;
+      mldCount: number;
+      extraTurnCount: number;
+      comboCount: number;
+      tutorCount: number;
+      fastManaCount: number;
+      freeSpellsCount: number;
+      avgCmc: number;
+    };
   };
   saltyCards: SaltyCardInfo[];
 }
@@ -3395,25 +3406,291 @@ const SALT_REGISTRY: Record<string, { weight: number; reason: string }> = {
   'The One Ring': { weight: 2.5, reason: 'Indestructible Protection + Exponential Draw' },
   'Orcish Bowmasters': { weight: 2.4, reason: 'Punishes All Opponent Card Draw' },
   'Mystic Remora': { weight: 2.0, reason: 'Aggressive Early Game Card Draw' },
-  'Teferi\'s Protection': { weight: 2.0, reason: 'Total Immunity Phase-Out' },
+  "Teferi's Protection": { weight: 2.0, reason: 'Total Immunity Phase-Out' },
   'Farewell': { weight: 2.2, reason: 'Exiles Everything' },
   'Craterhoof Behemoth': { weight: 2.0, reason: 'Instant Lethal Trample Wincon' },
   'Torment of Hailfire': { weight: 2.2, reason: 'Mass Life Loss / Board Wipe Finisher' },
 };
+
+// Mass Land Denial (MLD) — destroys, exiles, or locks out lands regularly -> Bracket 4+
+const MASS_LAND_DENIAL_SET = new Set<string>([
+  'armageddon',
+  'ravages of war',
+  'catastrophe',
+  'jokulhaups',
+  'obliterate',
+  'decree of annihilation',
+  'devastation',
+  'sunder',
+  'worldfire',
+  'blood moon',
+  'magus of the moon',
+  'back to basics',
+  'harbinger of the seas',
+  'winter orb',
+  'winter moon',
+  'static orb',
+  'stasis',
+  'vorinclex, voice of hunger',
+  'hokori, dust drinker',
+  'ruination',
+  'impending disaster',
+  'boil',
+  'boiling seas',
+  'tsunami',
+  'wake of destruction',
+  'price of glory',
+  'contamination',
+  'acid rain',
+  'flashfires',
+  'global ruin',
+  'tectonic break',
+  'wildfire',
+  'destructive force',
+  'epicenter',
+  'fall of the thran',
+  'keldon firebombers',
+  'myojin of infinite rage',
+  'thoughts of ruin',
+  'soulscour',
+  'apocalypse',
+  'bearer of the heavens',
+  'worldslayer',
+  'herald of leshrac',
+  'boom // bust',
+  'bust',
+]);
+
+// Extra Turn spells & repeatable extra-turn engines
+const EXTRA_TURN_SET = new Set<string>([
+  'time warp',
+  'temporal manipulation',
+  'capture of jingzhou',
+  'time stretch',
+  'expropriate',
+  'nexus of fate',
+  'temporal mastery',
+  'walk the aeons',
+  'beacon of tomorrows',
+  'part the waterveil',
+  'temporal trespass',
+  "karn's temporal sundering",
+  "alrund's epiphany",
+  'time sieve',
+  'medomai the ageless',
+  'sage of hours',
+  'notorious throng',
+  'stitch in time',
+  'final fortune',
+  'last chance',
+  "warrior's oath",
+  'savor the moment',
+  'second chance',
+  'magosi, the waterveil',
+  "ugin's nexus",
+  "gonti's aether heart",
+  'lighthouse chronologist',
+  'timestream navigator',
+  'temporal extortion',
+  'plea for power',
+  'rise of the eldrazi',
+]);
+
+const REPEATABLE_EXTRA_TURN_SET = new Set<string>([
+  'time sieve',
+  'nexus of fate',
+  'sage of hours',
+  'walk the aeons',
+  'magosi, the waterveil',
+  'expropriate',
+  'time stretch',
+  'beacon of tomorrows',
+  'medomai the ageless',
+  'timestream navigator',
+]);
+
+// High-power fast mana beyond baseline Sol Ring (which is included in standard precons)
+const HIGH_POWER_FAST_MANA_SET = new Set<string>([
+  'mana crypt',
+  'mana vault',
+  'mox diamond',
+  'chrome mox',
+  'mox opal',
+  'mox amber',
+  'lotus petal',
+  'jeweled lotus',
+  'grim monolith',
+  'ancient tomb',
+  'gemstone caverns',
+  "lion's eye diamond",
+  "gaea's cradle",
+  "serra's sanctum",
+  'city of traitors',
+  'dark ritual',
+  'cabal ritual',
+  'rite of flame',
+  'simian spirit guide',
+  'elvish spirit guide',
+  "jeska's will",
+  'dockside extortionist',
+  'ragavan, nimble pilferer',
+  'carpet of flowers',
+]);
+
+// Free / 0-mana interaction spells
+const FREE_INTERACTION_SET = new Set<string>([
+  'fierce guardianship',
+  'deflecting swat',
+  'deadly rollick',
+  'flawless maneuver',
+  'force of will',
+  'force of negation',
+  'pact of negation',
+  'mental misstep',
+  'mindbreak trap',
+  'force of vigor',
+  'flare of denial',
+  'flare of fortitude',
+  'flare of duplication',
+  'flare of cultivation',
+  'flare of malice',
+  'subtlety',
+  'solitude',
+  'endurance',
+  'grief',
+  'fury',
+  'snuff out',
+  'submerge',
+  'misdirection',
+  'commandeer',
+  'disrupting shoal',
+]);
+
+// Efficient nonland tutors (excludes land ramp)
+const NONLAND_TUTOR_SET = new Set<string>([
+  'demonic tutor',
+  'vampiric tutor',
+  'imperial seal',
+  'mystical tutor',
+  'worldly tutor',
+  'enlightened tutor',
+  'gamble',
+  'diabolic intent',
+  'grim tutor',
+  'cruel tutor',
+  'scheming symmetry',
+  'wishclaw talisman',
+  'beseech the mirror',
+  'finale of devastation',
+  "green sun's zenith",
+  'chord of calling',
+  'eldritch evolution',
+  'natural order',
+  'survival of the fittest',
+  'birthing pod',
+  'defense of the heart',
+  'tooth and nail',
+  'intuition',
+  'gifts ungiven',
+  'merchant scroll',
+  'personal tutor',
+  'solve the equation',
+  'spellseeker',
+  'fabricate',
+  'whir of invention',
+  'tribute mage',
+  'trinket mage',
+  'trophy mage',
+  'treasure mage',
+  'oswald fiddlebender',
+  'idyllic tutor',
+  'academy rector',
+  "steelshaper's gift",
+  'open the armory',
+  'stoneforge mystic',
+  'recruiter of the guard',
+  'imperial recruiter',
+  'ranger-captain of eos',
+  "eladamri's call",
+  "summoner's pact",
+  'demonic counsel',
+  'dark petition',
+  'razaketh, the foulblooded',
+  'sidisi, undead vizier',
+  'muddle the mixture',
+  "lim-dul's vault",
+  "praetor's grasp",
+  'tainted pact',
+  'demonic consultation',
+  'neoform',
+  'goblin recruiter',
+  'goblin matron',
+  'transmute artifact',
+  'reshape',
+  'inventors\' fair',
+]);
+
+interface KnownTwoCardCombo {
+  label: string;
+  tier: 'cedh' | 'early' | 'late';
+  cardA: string;
+  cardBOptions: string[];
+}
+
+const KNOWN_TWO_CARD_COMBOS: KnownTwoCardCombo[] = [
+  { label: "Thassa's Oracle + Consultation/Pact", tier: 'cedh', cardA: "thassa's oracle", cardBOptions: ['demonic consultation', 'tainted pact'] },
+  { label: 'Underworld Breach + LED/Brain Freeze', tier: 'cedh', cardA: 'underworld breach', cardBOptions: ["lion's eye diamond", 'brain freeze', 'grinding station'] },
+  { label: 'Isochron Scepter + Dramatic Reversal', tier: 'early', cardA: 'isochron scepter', cardBOptions: ['dramatic reversal'] },
+  { label: 'Heliod + Walking Ballista', tier: 'early', cardA: 'heliod, sun-crowned', cardBOptions: ['walking ballista'] },
+  { label: 'Kiki-Jiki Infinite Creatures', tier: 'early', cardA: 'kiki-jiki, mirror breaker', cardBOptions: ['zealous conscripts', 'felidar guardian', 'pestermite', 'deceiver exarch', 'village bell-ringer', 'restoration angel', 'combat celebrant', 'hyrax tower scout'] },
+  { label: 'Splinter Twin Infinite Creatures', tier: 'early', cardA: 'splinter twin', cardBOptions: ['pestermite', 'deceiver exarch', 'zealous conscripts', 'village bell-ringer'] },
+  { label: 'Food Chain Infinite Mana', tier: 'cedh', cardA: 'food chain', cardBOptions: ['eternal scourge', 'misthollow griffin', 'squee, the immortal'] },
+  { label: 'Worldgorger Dragon + Reanimate Loop', tier: 'early', cardA: 'worldgorger dragon', cardBOptions: ['animate dead', 'dance of the dead', 'necromancy'] },
+  { label: 'Witherbloom Apprentice + Chain of Smog', tier: 'early', cardA: 'witherbloom apprentice', cardBOptions: ['chain of smog'] },
+  { label: 'Devoted Druid Infinite Mana', tier: 'early', cardA: 'devoted druid', cardBOptions: ['vizier of remedies', 'swift reconfiguration', "machine god's effigy"] },
+  { label: 'Basalt Monolith Infinite Mana', tier: 'early', cardA: 'basalt monolith', cardBOptions: ['kinnan, bonder prodigy', 'rings of brighthearth', 'zirda, the dawnwaker', 'forsaken monument'] },
+  { label: 'Dualcaster Mage + Copy Loop', tier: 'early', cardA: 'dualcaster mage', cardBOptions: ['twinflame', 'heat shimmer', 'molten duplication', 'saw in half'] },
+  { label: "Painter's Servant + Grindstone", tier: 'early', cardA: "painter's servant", cardBOptions: ['grindstone'] },
+  { label: 'Auriok Salvagers + LED', tier: 'cedh', cardA: 'auriok salvagers', cardBOptions: ["lion's eye diamond"] },
+  { label: 'Time Sieve Infinite Turns', tier: 'early', cardA: 'time sieve', cardBOptions: ['tivit, seller of secrets', 'thopter assembly'] },
+  { label: 'Niv-Mizzet + Curiosity Loop', tier: 'late', cardA: 'niv-mizzet, parun', cardBOptions: ['curiosity', 'ophidian eye', 'tandem lookout'] },
+  { label: 'Exquisite Blood + Drain Loop', tier: 'late', cardA: 'exquisite blood', cardBOptions: ['sanguine bond', 'vito, thorn of the dusk rose', 'marauding blight-priest', 'bloodthirsty conqueror'] },
+  { label: 'Mikaeus + Ballista/Triskelion', tier: 'late', cardA: 'mikaeus, the unhallowed', cardBOptions: ['walking ballista', 'triskelion'] },
+];
 
 export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResult {
   const cards = Array.isArray(deck?.cards) ? deck.cards : [];
   const saltyCards: SaltyCardInfo[] = [];
   let rawSaltSum = 0;
 
-  // Track key power level indicators
+  // Detect verified Game Changers (main + commander)
+  const detectedGamechangers = detectGamechangers(deck);
+  const gamechangerCount = detectedGamechangers.length;
+
+  // Track official Commander Bracket indicators across playable cards (main + commander)
+  const cardNameSet = new Set<string>();
+  const mldCards: string[] = [];
+  const extraTurnCards: string[] = [];
+  const repeatableExtraTurnCards: string[] = [];
   let fastManaCount = 0;
   let tutorCount = 0;
+  let cheapTutorCount = 0;
   let freeSpellsCount = 0;
+  let nonSolRingSaltCount = 0;
+  let playableCount = 0;
 
   cards.forEach((c) => {
-    if (!c || (c.category !== 'main' && c.category !== 'commander')) return;
+    if (!c) return;
+    const cat = (typeof c.category === 'string' ? c.category : 'main').toLowerCase();
+    if (cat !== 'main' && cat !== 'commander') return;
+
+    const qty = c.quantity || 1;
+    playableCount += qty;
+
     const cleanName = (typeof c.name === 'string' ? c.name : '').split(' // ')[0].trim();
+    const lowerName = cleanName.toLowerCase();
+    if (lowerName) cardNameSet.add(lowerName);
+
     const entry = SALT_REGISTRY[cleanName];
     if (entry) {
       saltyCards.push({
@@ -3421,31 +3698,74 @@ export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResu
         weight: entry.weight,
         reason: entry.reason,
       });
-      rawSaltSum += entry.weight * (c.quantity || 1);
+      rawSaltSum += entry.weight * qty;
+      if (lowerName !== 'sol ring') {
+        nonSolRingSaltCount += 1;
+      }
     }
 
-    const lowerName = cleanName.toLowerCase();
     const oracle = (c.oracle_text || (c as any).oracleText || '').toLowerCase();
-    const typeLine = (c.type_line || (c as any).typeLine || '').toLowerCase();
+    const isLand = isCardLand(c);
+    const cmc = Number(c.cmc) || 0;
 
-    // Fast Mana
-    if (['sol ring', 'mana crypt', 'mana vault', 'mox opal', 'mox diamond', 'chrome mox', 'lotus petal', 'jeweled lotus', 'dockside extortionist'].includes(lowerName)) {
-      fastManaCount += c.quantity || 1;
+    // Mass Land Denial
+    if (MASS_LAND_DENIAL_SET.has(lowerName)) {
+      mldCards.push(cleanName);
     }
 
-    // Tutors
-    if (
-      ['demonic tutor', 'vampiric tutor', 'mystical tutor', 'worldly tutor', 'enlightened tutor', 'gamble', 'imperial seal'].includes(lowerName) ||
-      (oracle.includes('search your library') && !isCardLand(c) && (c.cmc || 0) <= 3 && !oracle.includes('basic land'))
-    ) {
-      tutorCount += c.quantity || 1;
+    // Extra Turn spells & repeatable extra turn engines
+    const isExtraTurn =
+      EXTRA_TURN_SET.has(lowerName) ||
+      (/take an extra turn after this one/i.test(oracle) && !lowerName.includes('emrakul'));
+    if (isExtraTurn) {
+      extraTurnCards.push(cleanName);
+      if (REPEATABLE_EXTRA_TURN_SET.has(lowerName)) {
+        repeatableExtraTurnCards.push(cleanName);
+      }
     }
 
-    // Free spells
-    if (['fierce guardianship', 'deflecting swat', 'force of will', 'force of negation', 'pact of negation', 'deadly rolie', 'flawless maneuver'].includes(lowerName)) {
-      freeSpellsCount += c.quantity || 1;
+    // High-power Fast Mana (excludes Sol Ring, which is baseline precon)
+    if (HIGH_POWER_FAST_MANA_SET.has(lowerName)) {
+      fastManaCount += qty;
+    }
+
+    // Nonland Tutors (excludes land ramp like Cultivate, Farseek, fetchlands, etc.)
+    const isLandSearchOracle =
+      oracle.includes('search your library') &&
+      /(basic land|land card|plains|island|swamp|mountain|forest|gate card|desert card|cave card|locus)/i.test(oracle);
+    const isNonlandTutor =
+      NONLAND_TUTOR_SET.has(lowerName) ||
+      (!isLand && oracle.includes('search your library') && !isLandSearchOracle);
+    if (isNonlandTutor) {
+      tutorCount += qty;
+      if (cmc <= 3) {
+        cheapTutorCount += qty;
+      }
+    }
+
+    // Free Interaction
+    if (FREE_INTERACTION_SET.has(lowerName)) {
+      freeSpellsCount += qty;
     }
   });
+
+  // Detect known 2-card infinite combos present in the deck
+  const cedhCombos: string[] = [];
+  const earlyCombos: string[] = [];
+  const lateCombos: string[] = [];
+  for (const combo of KNOWN_TWO_CARD_COMBOS) {
+    if (cardNameSet.has(combo.cardA) && combo.cardBOptions.some((b) => cardNameSet.has(b))) {
+      if (combo.tier === 'cedh') {
+        cedhCombos.push(combo.label);
+        earlyCombos.push(combo.label);
+      } else if (combo.tier === 'early') {
+        earlyCombos.push(combo.label);
+      } else {
+        lateCombos.push(combo.label);
+      }
+    }
+  }
+  const totalCombos = earlyCombos.length + lateCombos.length;
 
   saltyCards.sort((a, b) => b.weight - a.weight);
 
@@ -3458,46 +3778,146 @@ export function calculateCommanderSaltAndPower(deck: Deck): DeckPowerAndSaltResu
   else if (saltScore >= 25) saltRating = 'High';
   else if (saltScore >= 12) saltRating = 'Moderate';
 
-  // Power Level Bracket Estimation (1 to 4)
+  // Official Commander Brackets Estimation (1 to 5)
   const stats = calculateDeckStats(deck, 'main');
-  const avgCmc = typeof stats.averageCmc === 'number' ? stats.averageCmc : parseFloat(String(stats.averageCmc) || '3.5');
+  const avgCmc =
+    typeof stats.averageCmc === 'number'
+      ? stats.averageCmc
+      : parseFloat(String(stats.averageCmc) || '3.5');
 
   let bracket = 1;
-  let name = 'Bracket 1: Casual / Precon';
-  let description = 'Battlecruiser EDH, social casual play, few tutors, minimal fast mana.';
-  let badgeColor = 'bg-emerald-950 border-emerald-600 text-emerald-300';
+  const reasons: string[] = [];
 
-  const hasThoracleCombo = cards.some(c => String(c?.name || '').toLowerCase().includes("thassa's oracle")) &&
-    cards.some(c => {
-      const n = String(c?.name || '').toLowerCase();
-      return n.includes('demonic consultation') || n.includes('tainted pact');
-    });
-
-  if (hasThoracleCombo || (fastManaCount >= 4 && tutorCount >= 4 && avgCmc < 2.3)) {
-    bracket = 4;
-    name = 'Bracket 4: cEDH / Competitive';
-    description = 'Tournament viable, turn 2-3 win condition combos, maximum density of fast mana and free counterspells.';
-    badgeColor = 'bg-rose-950 border-rose-500 text-rose-300';
-  } else if ((fastManaCount >= 2 && tutorCount >= 3) || (avgCmc <= 2.7 && tutorCount >= 2) || freeSpellsCount >= 2) {
-    bracket = 3;
-    name = 'Bracket 3: High Power / Optimized';
-    description = 'Streamlined curve, fast mana engines, efficient tutors, high interaction density.';
-    badgeColor = 'bg-amber-950 border-amber-500 text-amber-300';
-  } else if (tutorCount >= 1 || fastManaCount >= 1 || avgCmc <= 3.2 || saltyCards.length >= 2) {
-    bracket = 2;
-    name = 'Bracket 2: Tuned / Focused';
-    description = 'Synergy-focused deck with good mana curve, consistent game plan, and solid interaction.';
-    badgeColor = 'bg-sky-950 border-sky-500 text-sky-300';
+  // 1. Hard WotC Bracket Floors
+  if (gamechangerCount >= 4) {
+    bracket = Math.max(bracket, 4);
+    reasons.push(`${gamechangerCount} Game Changers (4+ puts deck in Bracket 4+)`);
+  } else if (gamechangerCount >= 1) {
+    bracket = Math.max(bracket, 3);
+    reasons.push(
+      `${gamechangerCount} Game Changer${gamechangerCount === 1 ? '' : 's'} (1–3 puts deck in Bracket 3+)`
+    );
   }
+
+  if (mldCards.length > 0) {
+    bracket = Math.max(bracket, 4);
+    reasons.push(`Mass Land Denial (${mldCards.slice(0, 2).join(', ')})`);
+  }
+
+  if (extraTurnCards.length >= 3 || repeatableExtraTurnCards.length > 0) {
+    bracket = Math.max(bracket, 4);
+    const sample = (repeatableExtraTurnCards.length > 0 ? repeatableExtraTurnCards : extraTurnCards)
+      .slice(0, 2)
+      .join(', ');
+    reasons.push(`Extra-turn chaining (${sample})`);
+  } else if (extraTurnCards.length > 0) {
+    bracket = Math.max(bracket, 3);
+    reasons.push(`Extra-turn spell${extraTurnCards.length > 1 ? 's' : ''} (${extraTurnCards.slice(0, 2).join(', ')})`);
+  }
+
+  if (earlyCombos.length > 0) {
+    bracket = Math.max(bracket, 4);
+    reasons.push(`Early 2-card infinite combo (${earlyCombos[0]})`);
+  } else if (lateCombos.length > 0) {
+    bracket = Math.max(bracket, 3);
+    reasons.push(`Late-game 2-card combo (${lateCombos[0]})`);
+  }
+
+  // 2. Optimization & Speed Thresholds (Tutors, Fast Mana, Free Interaction, Mana Curve)
+  const isCedhBuild =
+    (cedhCombos.length > 0 && fastManaCount >= 3 && (freeSpellsCount >= 2 || cheapTutorCount >= 3) && avgCmc <= 2.35) ||
+    (gamechangerCount >= 9 && fastManaCount >= 3 && freeSpellsCount >= 2 && avgCmc <= 2.45) ||
+    (gamechangerCount >= 12 && avgCmc <= 2.5);
+
+  if (isCedhBuild) {
+    bracket = 5;
+    reasons.push(`cEDH optimization (avg MV ${avgCmc.toFixed(2)}, ${fastManaCount} fast mana, ${freeSpellsCount} free spells)`);
+  } else if (
+    (fastManaCount >= 4 && cheapTutorCount >= 3) ||
+    (cheapTutorCount >= 5 && freeSpellsCount >= 2 && avgCmc <= 2.75) ||
+    (gamechangerCount >= 3 && (fastManaCount >= 3 || freeSpellsCount >= 3 || cheapTutorCount >= 4))
+  ) {
+    if (bracket < 4) {
+      reasons.push(`High optimization (${fastManaCount} fast mana, ${cheapTutorCount} cheap tutors, ${freeSpellsCount} free spells)`);
+    }
+    bracket = Math.max(bracket, 4);
+  } else if (
+    cheapTutorCount >= 3 ||
+    (fastManaCount >= 2 && (cheapTutorCount >= 2 || freeSpellsCount >= 2)) ||
+    freeSpellsCount >= 3 ||
+    (avgCmc <= 2.75 && (fastManaCount >= 1 || cheapTutorCount >= 2 || freeSpellsCount >= 1))
+  ) {
+    if (bracket < 3) {
+      reasons.push(
+        `Upgraded efficiency (${cheapTutorCount} cheap tutors, ${fastManaCount} fast mana, ${freeSpellsCount} free spells)`
+      );
+    }
+    bracket = Math.max(bracket, 3);
+  } else if (
+    bracket === 1 &&
+    (cheapTutorCount >= 1 ||
+      fastManaCount >= 1 ||
+      freeSpellsCount >= 1 ||
+      nonSolRingSaltCount >= 1 ||
+      (playableCount >= 60 && avgCmc <= 3.55))
+  ) {
+    bracket = 2;
+    reasons.push('0 Game Changers, focused curve & synergy (Precon / Core level)');
+  }
+
+  if (reasons.length === 0) {
+    reasons.push('0 Game Changers, casual theme-first build without tutors or fast mana');
+  }
+
+  const BRACKET_META: Record<number, { name: string; description: string; badgeColor: string }> = {
+    1: {
+      name: 'Bracket 1: Exhibition',
+      description: 'Ultra-casual, theme-first Commander with no Game Changers, no mass land denial, no extra turns, and minimal tutors.',
+      badgeColor: 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300',
+    },
+    2: {
+      name: 'Bracket 2: Core',
+      description: 'Average modern precon level — focused synergy with 0 Game Changers, no mass land denial, and no early 2-card combos.',
+      badgeColor: 'bg-sky-950/90 border-sky-500/50 text-sky-300',
+    },
+    3: {
+      name: 'Bracket 3: Upgraded',
+      description: 'Tuned beyond a precon — includes 1–3 Game Changers, stronger interaction/tutors, or late-game combos without mass land denial.',
+      badgeColor: 'bg-amber-950/90 border-amber-500/50 text-amber-300',
+    },
+    4: {
+      name: 'Bracket 4: Optimized',
+      description: 'High-power Commander — 4+ Game Changers, mass land denial, extra-turn chaining, early 2-card combos, or dense fast mana & tutors.',
+      badgeColor: 'bg-orange-950/90 border-orange-500/60 text-orange-300',
+    },
+    5: {
+      name: 'Bracket 5: cEDH',
+      description: 'Tournament-grade competitive EDH built for maximum speed, compact win conditions, free interaction, and metagame efficiency.',
+      badgeColor: 'bg-rose-950/90 border-rose-500/60 text-rose-300',
+    },
+  };
+
+  const meta = BRACKET_META[bracket] || BRACKET_META[2];
 
   return {
     saltScore,
     saltRating,
     powerBracket: {
       bracket,
-      name,
-      description,
-      badgeColor,
+      name: meta.name,
+      description: meta.description,
+      badgeColor: meta.badgeColor,
+      reasons,
+      metrics: {
+        gamechangerCount,
+        mldCount: mldCards.length,
+        extraTurnCount: extraTurnCards.length,
+        comboCount: totalCombos,
+        tutorCount,
+        fastManaCount,
+        freeSpellsCount,
+        avgCmc,
+      },
     },
     saltyCards,
   };

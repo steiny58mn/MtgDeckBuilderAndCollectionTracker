@@ -18,6 +18,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { ManaCurveChart } from './ManaCurveChart';
 import { calculateBasicLandBalance, calculateCommanderSaltAndPower } from '../utils/deckUtils';
+import { GamechangerService } from '../services/gamechangerService';
 
 interface DeckStatsModalProps {
   isOpen: boolean;
@@ -48,7 +49,11 @@ export const DeckStatsModal: React.FC<DeckStatsModalProps> = ({
   const [activeTab, setActiveTab] = useState<'mana' | 'salt' | 'basics'>('mana');
   const [balanceApplied, setBalanceApplied] = useState(false);
 
-  const saltAndPower = useMemo(() => calculateCommanderSaltAndPower(deck), [deck]);
+  const [gcVersion, setGcVersion] = useState(0);
+  React.useEffect(() => {
+    return GamechangerService.subscribe(() => setGcVersion((v) => v + 1));
+  }, []);
+  const saltAndPower = useMemo(() => calculateCommanderSaltAndPower(deck), [deck, gcVersion]);
   const basicBalance = useMemo(() => calculateBasicLandBalance(deck), [deck]);
 
   if (!isOpen) return null;
@@ -325,7 +330,7 @@ export const DeckStatsModal: React.FC<DeckStatsModalProps> = ({
                     <Zap className="w-5 h-5 text-amber-400" />
                     <div>
                       <h3 className="text-sm font-bold text-white">Estimated Commander Power Bracket</h3>
-                      <p className="text-xs text-slate-400">Based on fast mana, tutor density, average curve, and combo lines</p>
+                      <p className="text-xs text-slate-400">Based on Game Changers, mass land denial, extra turns, combos, tutors, fast mana &amp; curve</p>
                     </div>
                   </div>
                   <span className={`px-3 py-1 rounded-full text-xs font-bold border ${saltAndPower.powerBracket.badgeColor}`}>
@@ -335,6 +340,36 @@ export const DeckStatsModal: React.FC<DeckStatsModalProps> = ({
                 <p className="text-xs text-slate-300 bg-slate-900/60 p-3 rounded-xl border border-slate-800/80">
                   {saltAndPower.powerBracket.description}
                 </p>
+                {saltAndPower.powerBracket.reasons.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {saltAndPower.powerBracket.reasons.map((reason, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
+                      >
+                        • {reason}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                    <span className="text-slate-400">Game Changers</span>
+                    <strong className="font-mono text-amber-300">{saltAndPower.powerBracket.metrics.gamechangerCount}</strong>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                    <span className="text-slate-400">Nonland Tutors</span>
+                    <strong className="font-mono text-slate-200">{saltAndPower.powerBracket.metrics.tutorCount}</strong>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                    <span className="text-slate-400">Fast Mana</span>
+                    <strong className="font-mono text-slate-200">{saltAndPower.powerBracket.metrics.fastManaCount}</strong>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                    <span className="text-slate-400">Free Spells</span>
+                    <strong className="font-mono text-slate-200">{saltAndPower.powerBracket.metrics.freeSpellsCount}</strong>
+                  </div>
+                </div>
               </div>
 
               {/* Salt Score Gauge */}

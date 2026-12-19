@@ -669,6 +669,35 @@ export default function App() {
     );
   };
 
+  const handleUpdateDeckTags = async (sourceDeck: Deck, nextTags: string[]) => {
+    const cleanTags = Array.from(
+      new Set(
+        nextTags
+          .map((t) => String(t || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const updatedDeck: Deck = {
+      ...sourceDeck,
+      tags: cleanTags,
+      updatedAt: Date.now(),
+    };
+
+    if (!AuthService.isLoggedIn()) {
+      DeckService.updateDeckInMemory(updatedDeck);
+      if (activeDeck?.id === sourceDeck.id) {
+        setActiveDeck(updatedDeck);
+      }
+      return;
+    }
+
+    await DeckService.saveDeck(updatedDeck, { skipSnapshot: true });
+    DeckService.setLastSavedDeck(updatedDeck);
+    if (activeDeck?.id === sourceDeck.id) {
+      setActiveDeck(updatedDeck);
+    }
+  };
+
   const handleDuplicateDeck = async (sourceDeck: Deck) => {
     const duplicated: Deck = {
       ...sourceDeck,
@@ -1663,6 +1692,7 @@ export default function App() {
               onDuplicateDeck={handleDuplicateDeck}
               onDeleteDeck={handleDeleteDeck}
               onToggleArchiveDeck={handleToggleArchiveDeck}
+              onUpdateDeckTags={handleUpdateDeckTags}
               onSaveDeck={handleSaveDeck}
               onImportDeck={handleImportAsNewDeck}
               onImportOverwriteDeck={handleImportOverwriteDeck}
